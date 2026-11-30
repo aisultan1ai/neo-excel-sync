@@ -112,6 +112,14 @@ DDL = [
     "CREATE INDEX IF NOT EXISTS idx_tm_alerts_created ON tm_alerts(created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_tm_alerts_event ON tm_alerts(event_date)",
     "CREATE INDEX IF NOT EXISTS idx_tm_alerts_last_run ON tm_alerts(last_run_id)",
+    # какие аномалии нашёл каждый запуск (у запуска свой полный список, даже если позже
+    # их нашёл и другой запуск); удаление запуска удаляет только связи, сами аномалии остаются
+    """CREATE TABLE IF NOT EXISTS tm_run_alerts (
+        run_id INTEGER NOT NULL REFERENCES tm_runs(id) ON DELETE CASCADE,
+        alert_id INTEGER NOT NULL REFERENCES tm_alerts(id) ON DELETE CASCADE,
+        PRIMARY KEY (run_id, alert_id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_tm_run_alerts_alert ON tm_run_alerts(alert_id)",
     """CREATE TABLE IF NOT EXISTS tm_balance_snapshots (
         snap_date DATE NOT NULL,
         account_id BIGINT NOT NULL,
@@ -346,6 +354,27 @@ def clear_report_file(run_id: int) -> None:
     update_run(run_id, report_file=None)
 
 
+def delete_runs(run_ids: list[int]) -> tuple[list[int], list[str], list[int]]:
+    """Удаляет завершённые запуски (выполняющиеся не трогает).
+    Возвращает (удалённые id, имена их Excel-файлов, пропущенные как выполняющиеся).
+    Аномалии остаются: по ним бот помнит, что уже находил и отправлял в Telegram."""
+    if not run_ids:
+        return [], [], []
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM tm_runs WHERE id = ANY(%s) AND status = 'running'", (list(run_ids),))
+            busy = [r[0] for r in cur.fetchall()]
+            cur.execute("DELETE FROM tm_runs WHERE id = ANY(%s) AND status <> 'running' RETURNING id, report_file",
+                        (list(run_ids),))
+            rows = cur.fetchall()
+            ids = [r[0] for r in rows]
+            if ids:   # ссылки аномалий на удалённые запуски обнуляем
+                cur.execute("UPDATE tm_alerts SET last_run_id = NULL WHERE last_run_id = ANY(%s)", (ids,))
+                cur.execute("UPDATE tm_alerts SET first_run_id = NULL WHERE first_run_id = ANY(%s)", (ids,))
+        conn.commit()
+    return ids, [r[1] for r in rows if r[1]], busy
+
+
 # ── Алерты ───────────────────────────────────────────────────────────────────
 
 _ALERT_COLS = ("id, alert_key, kind, severity, account_id, instrument_id, ticker, trade_id, event_date, "
@@ -373,6 +402,8 @@ def upsert_alerts(alerts: list[dict], run_id: int) -> list[dict]:
                     RETURNING {_ALERT_COLS}, (xmax = 0) AS is_new""",
                 rows, page_size=500, fetch=True,
             )
+            execute_values(cur, "INSERT INTO tm_run_alerts (run_id, alert_id) VALUES %s ON CONFLICT DO NOTHING",
+                           [(run_id, r["id"]) for r in res], page_size=1000)
         conn.commit()
     return [dict(r) for r in res]
 
@@ -386,8 +417,15 @@ def mark_sent(alert_ids: list[int]) -> None:
         conn.commit()
 
 
+_NOT_EXCLUDED = "(account_id IS NULL OR account_id NOT IN (SELECT account_id FROM tm_excluded_accounts))"
+_IS_EXCLUDED = "account_id IN (SELECT account_id FROM tm_excluded_accounts)"
+
+
 def list_alerts(status=None, kind=None, severity=None, date_from=None, date_to=None,
-                account_id=None, run_id=None, q=None, limit: int = 500) -> dict:
+                account_id=None, run_id=None, q=None, limit: int = 500,
+                include_excluded: bool = False) -> dict:
+    """Аномалии по фильтрам. По умолчанию без исключённых счетов — в том числе найденных
+    до того, как счёт исключили (в БД они остаются и вернутся, если счёт вернуть в мониторинг)."""
     where, params = [], []
     if status:
         where.append("status = %s"); params.append(status)
@@ -401,22 +439,31 @@ def list_alerts(status=None, kind=None, severity=None, date_from=None, date_to=N
         where.append("event_date <= %s"); params.append(date_to)
     if account_id:
         where.append("account_id = %s"); params.append(account_id)
-    if run_id:
-        where.append("last_run_id = %s"); params.append(run_id)
+    if run_id:   # last_run_id — для запусков, сделанных до появления tm_run_alerts
+        where.append("(id IN (SELECT alert_id FROM tm_run_alerts WHERE run_id = %s) OR last_run_id = %s)")
+        params += [run_id, run_id]
     if q:
         where.append("(ticker ILIKE %s OR message ILIKE %s OR trade_id ILIKE %s OR account_id::text = %s)")
         like = f"%{q}%"
         params += [like, like, like, q.strip()]
+    base_where = list(where)
+    if not include_excluded:
+        where.append(_NOT_EXCLUDED)
     w = f"WHERE {' AND '.join(where)}" if where else ""
+    w_hidden = f"WHERE {' AND '.join(base_where + [_IS_EXCLUDED])}"
+    status_where = "" if include_excluded else f"WHERE {_NOT_EXCLUDED}"
     with get_db() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute(f"SELECT {_ALERT_COLS} FROM tm_alerts {w} ORDER BY created_at DESC, id DESC LIMIT %s",
                     (*params, limit))
         items = [dict(r) for r in cur.fetchall()]
         cur.execute(f"SELECT COUNT(*) AS total FROM tm_alerts {w}", params)
         total = cur.fetchone()["total"]
-        cur.execute("SELECT status, COUNT(*) AS n FROM tm_alerts GROUP BY status")
+        cur.execute(f"SELECT COUNT(*) AS n FROM tm_alerts {w_hidden}", params)
+        hidden_excluded = cur.fetchone()["n"]
+        cur.execute(f"SELECT status, COUNT(*) AS n FROM tm_alerts {status_where} GROUP BY status")
         by_status = {r["status"]: r["n"] for r in cur.fetchall()}
-    return {"items": items, "total": total, "by_status": by_status}
+    return {"items": items, "total": total, "by_status": by_status,
+            "hidden_excluded": 0 if include_excluded else hidden_excluded}
 
 
 def set_alert_status(alert_id: int, status: str, username: str) -> dict | None:

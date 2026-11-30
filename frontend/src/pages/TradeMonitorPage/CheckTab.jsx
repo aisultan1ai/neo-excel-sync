@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "react-toastify";
-import { Download, FileSpreadsheet, Loader2, Play, RefreshCw } from "lucide-react";
-import { downloadReport, getRun, listAlerts, listRuns, setAlertStatus, startRun } from "./api";
+import { Download, FileSpreadsheet, Loader2, Play, RefreshCw, Trash2 } from "lucide-react";
+import useConfirm from "../../components/useConfirm";
+import { deleteRuns, downloadReport, getRun, listAlerts, listRuns, setAlertStatus, startRun } from "./api";
 import { PRESETS, RUN_STATUS, S, T, TRIGGER, daysAgo, downloadBlob, errText, fmtDate, fmtTs } from "./helpers";
 import { AlertsTable, CardTitle, Pill } from "./ui";
 
@@ -17,6 +18,10 @@ export default function CheckTab({ kinds, active, telegramReady }) {
   const [notify, setNotify] = useState(false);
   const [run, setRun] = useState(null);           // выбранный/текущий запуск
   const [alerts, setAlerts] = useState([]);
+  const [hiddenExcluded, setHiddenExcluded] = useState(0);
+  const [selected, setSelected] = useState([]);    // отмеченные запуски для удаления
+  const [deleting, setDeleting] = useState(false);
+  const { confirm, ConfirmDialog } = useConfirm();
   const [runs, setRuns] = useState([]);
   const [starting, setStarting] = useState(false);
   const [downloading, setDownloading] = useState(null);
@@ -30,6 +35,7 @@ export default function CheckTab({ kinds, active, telegramReady }) {
     try {
       const { data } = await listAlerts({ run_id: runId, limit: 5000 });
       setAlerts(data.items || []);
+      setHiddenExcluded(data.hidden_excluded || 0);
     } catch (err) { toast.error(errText(err, "Ошибка загрузки аномалий")); }
   }, []);
 
@@ -94,6 +100,32 @@ export default function CheckTab({ kinds, active, telegramReady }) {
     catch (err) { toast.error(errText(err, "Не удалось изменить статус")); }
     finally { setBusyId(null); }
   };
+
+  const removeRuns = async (ids) => {
+    if (!ids.length) return;
+    const ok = await confirm({
+      title: ids.length === 1 ? `Удалить запуск #${ids[0]} из истории?` : `Удалить из истории запусков: ${ids.length}?`,
+      subtitle: "Удалятся записи запусков и их Excel-отчёты. Найденные аномалии остаются во вкладке «Аномалии» — "
+        + "по ним бот помнит, что уже отправлял в Telegram.",
+      confirmText: "Удалить", danger: true,
+    });
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      const { data } = await deleteRuns(ids);
+      const n = data.deleted?.length || 0;
+      if (n) toast.success(n === 1 ? "Запуск удалён" : `Удалено запусков: ${n}`);
+      if (data.skipped_running?.length) toast.warn(`Выполняющиеся запуски не удалены: #${data.skipped_running.join(", #")}`);
+      if (run && data.deleted?.includes(run.id)) { stopPoll(); setRun(null); setAlerts([]); }
+      setSelected([]);
+      loadRuns();
+    } catch (err) { toast.error(errText(err, "Не удалось удалить")); }
+    finally { setDeleting(false); }
+  };
+
+  const doneRuns = runs.filter((r) => r.status !== "running");
+  const allChecked = doneRuns.length > 0 && doneRuns.every((r) => selected.includes(r.id));
+  const toggleSel = (id) => setSelected((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
 
   const running = run?.status === "running";
   const st = run?.stats || {};
@@ -168,6 +200,7 @@ export default function CheckTab({ kinds, active, telegramReady }) {
                   {st.eod_unavailable.map((e) => <div key={e.date}>{fmtDate(e.date)}: {e.error}</div>)}
                 </div>
               ) : null}
+              {hiddenExcluded ? <div style={{ ...T.small, marginBottom: 8 }}>Скрыто аномалий по исключённым счетам: {hiddenExcluded}</div> : null}
               <AlertsTable items={alerts} kinds={kinds} onStatus={handleStatus} busyId={busyId} maxHeight={520} />
             </>
           )}
@@ -175,7 +208,17 @@ export default function CheckTab({ kinds, active, telegramReady }) {
       )}
 
       <div className="card">
-        <CardTitle right={<button style={{ ...S.ghost, padding: "6px 10px", fontSize: 12 }} onClick={loadRuns}><RefreshCw size={12} /> Обновить</button>}>
+        <CardTitle right={
+          <div style={{ display: "flex", gap: 8 }}>
+            {selected.length > 0 && (
+              <button style={{ ...S.ghost, padding: "6px 10px", fontSize: 12, color: T.red, borderColor: "#fca5a5" }}
+                onClick={() => removeRuns(selected)} disabled={deleting}>
+                {deleting ? <Loader2 size={12} style={S.spin} /> : <Trash2 size={12} />} Удалить выбранные ({selected.length})
+              </button>
+            )}
+            <button style={{ ...S.ghost, padding: "6px 10px", fontSize: 12 }} onClick={loadRuns}><RefreshCw size={12} /> Обновить</button>
+          </div>
+        }>
           История запусков
         </CardTitle>
         {!runs.length ? (
@@ -185,6 +228,10 @@ export default function CheckTab({ kinds, active, telegramReady }) {
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
                 <tr>
+                  <th style={{ ...S.th, width: 30 }}>
+                    <input type="checkbox" title="Отметить все завершённые" checked={allChecked} disabled={!doneRuns.length}
+                      onChange={() => setSelected(allChecked ? [] : doneRuns.map((r) => r.id))} />
+                  </th>
                   <th style={S.th}>#</th><th style={S.th}>Запущен</th><th style={S.th}>Тип</th><th style={S.th}>Период сделок</th>
                   <th style={S.th}>Статус</th><th style={{ ...S.th, textAlign: "right" }}>Сделок</th>
                   <th style={{ ...S.th, textAlign: "right" }}>Аномалий / новых</th><th style={S.th}>Кто</th><th style={S.th} />
@@ -196,6 +243,10 @@ export default function CheckTab({ kinds, active, telegramReady }) {
                   const sel = run?.id === r.id;
                   return (
                     <tr key={r.id} onClick={() => openRun(r)} style={{ cursor: "pointer", background: sel ? "#e9f7f4" : undefined }}>
+                      <td style={S.td} onClick={(e) => e.stopPropagation()}>
+                        <input type="checkbox" checked={selected.includes(r.id)} disabled={r.status === "running"}
+                          onChange={() => toggleSel(r.id)} title={r.status === "running" ? "Выполняется — удалить нельзя" : ""} />
+                      </td>
                       <td style={{ ...S.td, color: T.muted }}>{r.id}</td>
                       <td style={{ ...S.td, whiteSpace: "nowrap" }}>{fmtTs(r.started_at)}</td>
                       <td style={S.td}>{TRIGGER[r.trigger] || r.trigger}</td>
@@ -216,6 +267,11 @@ export default function CheckTab({ kinds, active, telegramReady }) {
                             {downloading === r.id ? <Loader2 size={14} style={S.spin} /> : <Download size={14} />}
                           </button>
                         )}
+                        {r.status !== "running" && (
+                          <button style={{ ...S.iconBtn, color: T.red }} title="Удалить запуск" onClick={() => removeRuns([r.id])} disabled={deleting}>
+                            <Trash2 size={14} />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );
@@ -225,6 +281,7 @@ export default function CheckTab({ kinds, active, telegramReady }) {
           </div>
         )}
       </div>
+      <ConfirmDialog />
     </div>
   );
 }

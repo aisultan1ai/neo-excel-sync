@@ -5,7 +5,7 @@ import { listAlerts, setAlertStatus } from "./api";
 import { S, T, errText } from "./helpers";
 import { AlertsTable, Segmented } from "./ui";
 
-const EMPTY = { status: "new", kind: "", severity: "", from: "", to: "", q: "" };
+const EMPTY = { status: "new", kind: "", severity: "", from: "", to: "", q: "", include_excluded: false };
 
 export default function AlertsTab({ kinds, onCountsChange, active }) {
   const [f, setF] = useState(EMPTY);
@@ -82,8 +82,13 @@ export default function AlertsTab({ kinds, onCountsChange, active }) {
           </div>
           {(f.kind || f.severity || f.from || f.to || query) && (
             <button style={{ ...S.ghost, padding: "6px 10px", fontSize: 12 }}
-              onClick={() => { setF((p) => ({ ...EMPTY, status: p.status })); setQuery(""); }}>Сбросить</button>
+              onClick={() => { setF((p) => ({ ...EMPTY, status: p.status, include_excluded: p.include_excluded })); setQuery(""); }}>Сбросить</button>
           )}
+          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: T.muted, cursor: "pointer", alignSelf: "center" }}
+            title="Аномалии по исключённым счетам (в том числе найденные до исключения) по умолчанию скрыты">
+            <input type="checkbox" checked={f.include_excluded} onChange={(e) => setF((p) => ({ ...p, include_excluded: e.target.checked }))} />
+            Показать исключённые счета
+          </label>
           <button style={{ ...S.ghost, marginLeft: "auto" }} onClick={load} disabled={loading}>
             {loading ? <Loader2 size={14} style={S.spin} /> : <RefreshCw size={14} />} Обновить
           </button>
@@ -93,6 +98,7 @@ export default function AlertsTab({ kinds, onCountsChange, active }) {
       <div className="card">
         <div style={{ ...T.small, marginBottom: 10 }}>
           {loading ? "Загрузка…" : `Показано ${data.items.length}${data.total > data.items.length ? ` из ${data.total}` : ""}`}
+          {data.hidden_excluded ? ` · скрыто по исключённым счетам: ${data.hidden_excluded}` : ""}
           {" · «Ошибка» — подтверждённая проблема, «Норма» — ложное срабатывание (повторно в Telegram не придёт)"}
         </div>
         <AlertsTable items={data.items} kinds={kinds} onStatus={handleStatus} busyId={busyId} />

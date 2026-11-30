@@ -36,7 +36,7 @@ export default function ExcludedTab({ active }) {
     setSaving(true);
     try {
       await addExcluded(ids, cmt);
-      toast.success(ids.length === 1 ? `Счёт ${ids[0]} исключён из мониторинга` : `Исключено счетов: ${ids.length}`);
+      toast.success(`${ids.length === 1 ? `Счёт ${ids[0]} исключён из мониторинга` : `Исключено счетов: ${ids.length}`} — его аномалии скрыты`);
       setIdsText(""); setComment("");
       load();
     } catch (err) { toast.error(errText(err, "Не удалось добавить")); }
@@ -58,6 +58,7 @@ export default function ExcludedTab({ active }) {
         <CardTitle>Исключённые счета · {items.length}</CardTitle>
         <p style={{ ...T.small, marginTop: 0 }}>
           По этим счетам не проверяются сделки и балансы и не приходят алерты (например, счета провайдеров ликвидности, тестовые, внутренние).
+          Аномалии, найденные по счёту раньше, тоже скрываются; если вернуть счёт в мониторинг — они снова появятся.
         </p>
         {!items.length ? (
           <div style={S.empty}><Ban size={20} color={T.faint} /><div style={{ color: T.faint, fontSize: 13, marginTop: 6 }}>Все счета проверяются</div></div>

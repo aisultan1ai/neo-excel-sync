@@ -248,10 +248,11 @@ def get_alerts(
     status: str | None = None, kind: str | None = None, severity: str | None = None,
     date_from: date | None = Query(None, alias="from"), date_to: date | None = Query(None, alias="to"),
     account_id: int | None = None, run_id: int | None = None, q: str | None = None,
-    limit: int = Query(500, ge=1, le=5000),
+    limit: int = Query(500, ge=1, le=5000), include_excluded: bool = False,
     user=Depends(require_access),
 ):
-    data = tm_db.list_alerts(status, kind, severity, date_from, date_to, account_id, run_id, q, limit)
+    data = tm_db.list_alerts(status, kind, severity, date_from, date_to, account_id, run_id, q, limit,
+                             include_excluded)
     names = tm_db.latest_balances()
     for a in data["items"]:
         if a.get("account_id"):
@@ -306,6 +307,25 @@ def get_run(run_id: int, user=Depends(require_access)):
     if not run:
         raise HTTPException(404, "Запуск не найден")
     return run
+
+
+class DeleteRunsIn(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=1000)
+
+
+@router.post("/runs/delete")
+def delete_runs(req: DeleteRunsIn, user=Depends(require_access)):
+    ids, files, busy = tm_db.delete_runs(sorted(set(req.ids)))
+    data_dir = runner.DATA_DIR.resolve()
+    for name in files:
+        try:
+            path = (runner.DATA_DIR / name).resolve()
+            if path.parent == data_dir:
+                path.unlink(missing_ok=True)
+        except OSError:
+            log.warning("trade monitor: не удалось удалить файл отчёта %s", name)
+    log.info("trade monitor: %s удалил запуски %s", user.username, ids)
+    return {"deleted": ids, "skipped_running": busy}
 
 
 @router.get("/runs/{run_id}/report")

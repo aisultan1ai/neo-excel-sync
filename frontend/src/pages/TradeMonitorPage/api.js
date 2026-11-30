@@ -19,3 +19,4 @@ export const startRun       = (from, to, notify) => api.post("/tm/runs", { from,
 export const listRuns       = (limit = 30) => api.get("/tm/runs", { params: { limit } });
 export const getRun         = (id)        => api.get(`/tm/runs/${id}`);
 export const downloadReport = (id)        => api.get(`/tm/runs/${id}/report`, { responseType: "blob" });
+export const deleteRuns     = (ids)       => api.post("/tm/runs/delete", { ids });
