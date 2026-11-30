@@ -6,14 +6,11 @@ import { S, T, errText, fmtTs } from "./helpers";
 import { CardTitle, Pill, Toggle } from "./ui";
 
 const CHECKS = [
-  ["price_vs_eod",       "Цена сделки vs эталон (EOD)", "Сравнение с ценой закрытия предыдущего дня и дня сделки. Ловит 100 → 1, 20 → 0.02, ×100/÷100."],
-  ["price_vs_peers",     "Цена vs другие сделки",       "Отклонение от медианы цен других клиентов по тому же инструменту за день."],
+  ["price",              "Цена сделки vs рынок",        "Цена отличается больше порога и от EOD Unity, и от медианы других сделок по инструменту. Ошибка масштаба (×100, ÷100, 1/x) — всегда."],
   ["eod_jump",           "Скачок эталонной цены",       "EOD изменилась день-к-дню сильнее порога — до того, как по ней пройдут сделки."],
-  ["qty",                "Количество",                   "Ноль/минус, меньше minOrderSize, в N раз больше обычного по инструменту."],
-  ["amount_mismatch",    "Сумма ≠ количество × цена",    "quoteAmount не сходится с amount × price (с учётом lotSize, пенсов и наценки)."],
-  ["big_notional",       "Крупная сделка",               "Сумма сделки (в валюте котировки) выше порога."],
-  ["pnl",                "Аномальный PnL",               "Реализованный PnL больше суммы или % от баланса счёта."],
-  ["commission",         "Комиссия",                     "Отрицательная или больше % от суммы сделки."],
+  ["amount_mismatch",    "Сумма ≠ количество × цена",    "quoteAmount не сходится с amount × price (с учётом lotSize, пенсов, наценки и округления)."],
+  ["invalid",            "Цена или количество ≤ 0",      "Нулевая или отрицательная цена / количество."],
+  ["commission",         "Отрицательная комиссия",       "Комиссия по сделке меньше нуля."],
   ["instrument_changed", "Параметры инструмента",        "Изменились lotSize, priceUnit, mpi, minOrderSize, валюты, isInverse…"],
   ["balance_jump",       "Баланс счёта",                 "Резкий рост/падение баланса, не объяснённый вводом/выводом средств."],
 ];
@@ -39,8 +36,8 @@ const Grid = ({ children }) => (
 const FIELDS = [
   "chat_id", "run_time", "tz_offset_hours", "skip_weekends", "lookback_days", "intraday_interval_min",
   "show_client_names", "send_empty_summary", "max_alerts_in_telegram", "checks", "price_dev_pct",
-  "peer_dev_pct", "peer_min_trades", "eod_jump_pct", "eod_jump_scope", "qty_outlier_ratio", "amount_tolerance_pct",
-  "max_trade_notional", "pnl_abs", "pnl_balance_pct", "commission_pct", "balance_jump_ratio", "balance_jump_abs", "balance_min",
+  "peer_min_trades", "min_trade_amount", "eod_jump_pct", "eod_jump_scope", "amount_tolerance_pct",
+  "balance_jump_ratio", "balance_jump_abs", "balance_min",
 ];
 
 export default function SettingsTab({ settings, categories, onSaved }) {
@@ -159,7 +156,11 @@ export default function SettingsTab({ settings, categories, onSaved }) {
       {/* Пороги */}
       <div className="card">
         <CardTitle>Пороги</CardTitle>
-        <div style={{ ...T.label, marginBottom: 8 }}>Допустимое отклонение цены сделки от эталона, по категориям</div>
+        <div style={{ ...T.label, marginBottom: 4 }}>Допустимое отклонение цены сделки от рынка, по категориям</div>
+        <div style={{ ...T.small, fontSize: 11, marginBottom: 10 }}>
+          Аномалия — если цена отличается больше порога и от EOD Unity, и от медианы цен других сделок
+          (за день, а если других сделок в этот день мало — за весь проверяемый период).
+        </div>
         <Grid>
           {categories.map((c) => (
             <NumField key={c} label={CAT_LABEL[c] || c} value={d.price_dev_pct?.[c]} onChange={setCat(c)} suffix="%" width={90}
@@ -167,8 +168,13 @@ export default function SettingsTab({ settings, categories, onSaved }) {
           ))}
         </Grid>
 
-        <div style={{ ...T.label, margin: "20px 0 8px" }}>Эталон и другие сделки</div>
+        <div style={{ ...T.label, margin: "20px 0 8px" }}>Сделки и эталон</div>
         <Grid>
+          <NumField label="Не проверять сделки меньше" value={d.min_trade_amount} onChange={set("min_trade_amount")} width={120}
+            hint="в валюте котировки; отсекает дробные сделки на центы. 0 — проверять все" />
+          <NumField label="Мин. сделок для медианы" value={d.peer_min_trades} onChange={set("peer_min_trades")} step="1" min={2} width={90} />
+          <NumField label="Допуск: сумма ≈ кол-во × цена" value={d.amount_tolerance_pct} onChange={set("amount_tolerance_pct")} suffix="%" width={90}
+            hint="плюс 1 единица валюты на округление" />
           <NumField label="Скачок EOD день-к-дню" value={d.eod_jump_pct} onChange={set("eod_jump_pct")} suffix="%" width={90} />
           <div className="input-group" style={{ margin: 0 }}>
             <label className="input-label">Скачки EOD смотреть по</label>
@@ -177,18 +183,6 @@ export default function SettingsTab({ settings, categories, onSaved }) {
               <option value="all">всем инструментам брокера</option>
             </select>
           </div>
-          <NumField label="Отклонение от медианы сделок" value={d.peer_dev_pct} onChange={set("peer_dev_pct")} suffix="%" width={90} />
-          <NumField label="Мин. сделок для медианы" value={d.peer_min_trades} onChange={set("peer_min_trades")} step="1" min={2} width={90} />
-        </Grid>
-
-        <div style={{ ...T.label, margin: "20px 0 8px" }}>Количество, суммы, PnL, комиссия</div>
-        <Grid>
-          <NumField label="Количество больше медианы в" value={d.qty_outlier_ratio} onChange={set("qty_outlier_ratio")} suffix="раз" width={90} />
-          <NumField label="Допуск: сумма ≈ кол-во × цена" value={d.amount_tolerance_pct} onChange={set("amount_tolerance_pct")} suffix="%" width={90} />
-          <NumField label="Крупная сделка от" value={d.max_trade_notional} onChange={set("max_trade_notional")} width={150} hint="в валюте котировки; 0 — выкл." />
-          <NumField label="PnL по сделке от" value={d.pnl_abs} onChange={set("pnl_abs")} width={150} hint="0 — выкл." />
-          <NumField label="PnL от баланса счёта" value={d.pnl_balance_pct} onChange={set("pnl_balance_pct")} suffix="%" width={90} />
-          <NumField label="Комиссия больше" value={d.commission_pct} onChange={set("commission_pct")} suffix="% суммы" width={90} />
         </Grid>
 
         <div style={{ ...T.label, margin: "20px 0 8px" }}>Баланс счёта (сравнение со вчерашним снимком, за вычетом ввода/вывода)</div>

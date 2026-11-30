@@ -80,16 +80,11 @@ class SettingsPatch(BaseModel):
     max_alerts_in_telegram: int | None = Field(None, ge=1, le=200)
     checks: dict[str, bool] | None = None
     price_dev_pct: dict[str, float] | None = None
-    peer_dev_pct: float | None = Field(None, gt=0, le=10000)
     peer_min_trades: int | None = Field(None, ge=2, le=100)
+    min_trade_amount: float | None = Field(None, ge=0)
     eod_jump_pct: float | None = Field(None, gt=0, le=10000)
     eod_jump_scope: str | None = None
-    qty_outlier_ratio: float | None = Field(None, gt=1)
     amount_tolerance_pct: float | None = Field(None, ge=0, le=100)
-    max_trade_notional: float | None = Field(None, ge=0)
-    pnl_abs: float | None = Field(None, ge=0)
-    pnl_balance_pct: float | None = Field(None, ge=0)
-    commission_pct: float | None = Field(None, ge=0, le=100)
     balance_jump_ratio: float | None = Field(None, ge=0)
     balance_jump_abs: float | None = Field(None, ge=0)
     balance_min: float | None = Field(None, ge=0)

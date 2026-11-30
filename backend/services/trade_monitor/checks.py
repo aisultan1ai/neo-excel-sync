@@ -14,21 +14,16 @@ from __future__ import annotations
 import statistics
 from bisect import bisect_left
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 
 KINDS = {
+    "price_vs_market":    "Цена сделки не совпадает с рынком",
     "price_invalid":      "Цена сделки ≤ 0",
-    "price_vs_eod":       "Цена сделки не совпадает с эталоном",
-    "price_vs_peers":     "Цена сделки отличается от других сделок",
+    "qty_invalid":        "Количество ≤ 0",
+    "amount_mismatch":    "Сумма ≠ количество × цена",
+    "commission":         "Отрицательная комиссия",
     "eod_jump":           "Резкий скачок эталонной цены",
     "eod_invalid":        "Эталонная цена ≤ 0",
-    "qty_invalid":        "Некорректное количество",
-    "qty_min_size":       "Количество меньше минимального лота",
-    "qty_outlier":        "Аномальное количество",
-    "amount_mismatch":    "Сумма ≠ количество × цена",
-    "big_notional":       "Крупная сделка",
-    "pnl_big":            "Аномальный PnL",
-    "commission":         "Аномальная комиссия",
     "instrument_changed": "Изменены параметры инструмента",
     "balance_jump":       "Резкое изменение баланса",
 }
@@ -36,6 +31,13 @@ KINDS = {
 # параметры инструмента, изменение которых ломает цены/суммы
 WATCH_FIELDS = ("lotSize", "priceUnit", "mpi", "pipSize", "minOrderSize",
                 "quoteAssetId", "baseAssetId", "isInverse", "leverageFactor", "category")
+
+# EOD старше стольких дней (Unity не закрыл дни) для порога ±N% не годится — цена могла уйти;
+# для поиска ошибок масштаба (×100, ÷100) такой эталон всё равно используется.
+EOD_MAX_AGE_DAYS = 4
+# Цена в столько раз выше/ниже любого эталона (даже устаревшего) — аномалия всегда: так рынок за
+# несколько дней не ходит, это ошибка цены/масштаба, даже если она не совпала с «ровным» ×10/×100.
+EXTREME_RATIO = 3.0
 
 _SCALES = ((1000, "×1000"), (100, "×100"), (10, "×10"), (0.1, "÷10"), (0.01, "÷100"), (0.001, "÷1000"))
 
@@ -145,40 +147,55 @@ def _ddmm(d) -> str:
 
 # ── сделки ───────────────────────────────────────────────────────────────────
 
+def _median_map(groups: dict, min_n: int) -> dict:
+    return {k: (statistics.median(v), len(v)) for k, v in groups.items() if len(v) >= min_n}
+
+
 def check_trades(
     trades: list[dict],
     instruments: dict[int, dict],
     eod: EodBook,
     cfg: dict,
-    balances: dict[int, dict] | None = None,
 ) -> tuple[list[dict], list[dict]]:
-    """Проверки по сделкам. Возвращает (алерты, строки для Excel)."""
+    """Проверки по сделкам. Возвращает (алерты, строки для Excel).
+
+    Цена сравнивается с двумя эталонами:
+      * EOD Unity предыдущего дня (если его нет — EOD дня сделки);
+      * медиана цен других сделок этого инструмента за день (если их меньше peer_min_trades —
+        медиана сделок за соседние дни, ±1 день: за неделю цена волатильной бумаги уходит далеко).
+    Аномалия — когда цена отличается от ВСЕХ доступных эталонов больше порога категории:
+    если рынок реально сдвинулся или эталон Unity устарел, другие сделки клиентов это подтверждают.
+    Ошибка масштаба (×10, ×100, ÷100…, перевёрнутая котировка) относительно любого эталона —
+    аномалия всегда: так ловится и случай, когда весь день торговали по сломанной цене.
+    Сделки меньше min_trade_amount (в валюте котировки) по цене и сумме не проверяются."""
     checks = cfg.get("checks") or {}
-    balances = balances or {}
     alerts: list[dict] = []
     rows: list[dict] = []
 
-    # группы для сравнения с другими сделками того же инструмента
-    peer_prices: dict[tuple, list[float]] = defaultdict(list)
-    peer_amounts: dict[int, list[float]] = defaultdict(list)
-    for t in trades:
-        iid, p, a = t.get("instrumentId"), _f(t.get("price")), _f(t.get("amount"))
-        if iid is None:
-            continue
-        if p and p > 0:
-            peer_prices[(iid, t.get("tradeDate"))].append(p)
-        if a and a > 0:
-            peer_amounts[iid].append(a)
-    peer_median = {k: statistics.median(v) for k, v in peer_prices.items() if len(v) >= int(cfg.get("peer_min_trades", 3))}
-    amount_median = {k: statistics.median(v) for k, v in peer_amounts.items() if len(v) >= 5}
-
-    peer_thr = float(cfg.get("peer_dev_pct", 20)) / 100
-    qty_ratio = float(cfg.get("qty_outlier_ratio", 100))
+    min_amount = float(cfg.get("min_trade_amount") or 0)
+    min_peers = max(int(cfg.get("peer_min_trades") or 3), 2)
     tol = float(cfg.get("amount_tolerance_pct", 3)) / 100
-    max_notional = float(cfg.get("max_trade_notional") or 0)
-    pnl_abs = float(cfg.get("pnl_abs") or 0)
-    pnl_bal_pct = float(cfg.get("pnl_balance_pct") or 0) / 100
-    comm_pct = float(cfg.get("commission_pct") or 0) / 100
+
+    day_prices: dict[tuple, list[float]] = defaultdict(list)
+    for t in trades:
+        iid, p = t.get("instrumentId"), _f(t.get("price"))
+        if iid is None or not p or p <= 0:
+            continue
+        size = _f(t.get("quoteAmount"))
+        size = abs(size) if size is not None else abs((_f(t.get("amount")) or 0) * p)
+        if min_amount and size < min_amount:
+            continue        # мелкие сделки в медиану не берём: цена у них искажена округлением
+        day_prices[(iid, str(t.get("tradeDate") or "")[:10])].append(p)
+    day_median = _median_map(day_prices, min_peers)
+    near_cache: dict[tuple, tuple | None] = {}
+
+    def near_median(iid, d: date) -> tuple | None:
+        """Медиана цен сделок инструмента за d-1 … d+1 (если за сам день сделок мало)."""
+        key = (iid, d)
+        if key not in near_cache:
+            prices = [p for k in (-1, 0, 1) for p in day_prices.get((iid, (d + timedelta(days=k)).isoformat()), [])]
+            near_cache[key] = (statistics.median(prices), len(prices)) if len(prices) >= min_peers else None
+        return near_cache[key]
 
     for t in trades:
         tid = str(t.get("id"))
@@ -194,31 +211,53 @@ def check_trades(
             td = None
         price, amount = _f(t.get("price")), _f(t.get("amount"))
         quote_amount, comm = _f(t.get("quoteAmount")), _f(t.get("commission"))
-        pnl, markup = _f(t.get("closedPnl")), _f(t.get("markupAmount")) or 0.0
+        markup = _f(t.get("markupAmount")) or 0.0
         side = t.get("side") or ""
         flags: list[str] = []
 
         ref_prev_date, ref_prev = eod.prev(iid, td) if td else (None, None)
         ref_day = eod.on(iid, td) if td else None
+        eod_ref, eod_ref_date = (ref_prev, ref_prev_date) if ref_prev else (ref_day, td if ref_day else None)
         dev_prev, dev_day = _dev(price, ref_prev), _dev(price, ref_day)
+        dev_eod = _dev(price, eod_ref)
+        eod_stale = bool(eod_ref_date and td and (td - eod_ref_date).days > EOD_MAX_AGE_DAYS)
+        near = near_median(iid, td) if td else None
+        if td and (iid, td.isoformat()) in day_median:
+            peer, peer_n = day_median[(iid, td.isoformat())]
+            peer_scope = "день"
+        elif near:
+            peer, peer_n = near
+            peer_scope = "±1 день"
+        else:
+            peer, peer_n, peer_scope = None, 0, None
+        dev_peer = _dev(price, peer)
         thr = price_threshold(cfg, category)
-        pm = peer_median.get((iid, td_raw))
-        dev_peer = _dev(price, pm)
+        # «Мелкая» — по количеству × рыночной цене, а не по сумме самой сделки: при ошибке ÷100
+        # сумма тоже становится в 100 раз меньше, и такую сделку нельзя пропускать.
+        est = max([abs(quote_amount or 0)] + [abs((amount or 0) * r) for r in (eod_ref, peer) if r])
+        small = bool(min_amount) and est < min_amount
 
         base = {
             "account_id": acc, "instrument_id": iid, "ticker": ticker, "trade_id": tid,
             "event_date": str(td) if td else None,
         }
         head = f"Счёт {acc} · {ticker} · {side} {fmt_num(amount)} @ {fmt_num(price)}"
-        refs_txt = (f"Эталон EOD {_ddmm(ref_prev_date)}: {fmt_num(ref_prev)} ({fmt_pct(dev_prev)})"
-                    + (f" · EOD {_ddmm(td)}: {fmt_num(ref_day)} ({fmt_pct(dev_day)})" if ref_day is not None else ""))
+        refs = []
+        if eod_ref is not None:
+            refs.append(f"EOD {_ddmm(eod_ref_date)}{' (устарел)' if eod_stale else ''}: "
+                        f"{fmt_num(eod_ref)} ({fmt_pct(dev_eod)})")
+        if peer is not None:
+            refs.append(f"медиана {peer_n} сделок за {peer_scope}: "
+                        f"{fmt_num(peer)} ({fmt_pct(dev_peer)})")
+        refs_txt = " · ".join(refs) if refs else "эталонов нет"
         trade_details = {
             "side": side, "amount": amount, "price": price, "quote_amount": quote_amount,
-            "commission": comm, "closed_pnl": pnl, "transact_time": t.get("transactTime"),
+            "commission": comm, "closed_pnl": _f(t.get("closedPnl")), "transact_time": t.get("transactTime"),
             "category": category, "price_unit": instr.get("priceUnit"), "lot_size": instr.get("lotSize"),
             "ref_prev_date": str(ref_prev_date) if ref_prev_date else None, "ref_prev": ref_prev,
             "ref_day": ref_day, "dev_prev": dev_prev, "dev_day": dev_day,
-            "peer_median": pm, "dev_peer": dev_peer, "order_id": t.get("orderId"),
+            "peer_median": peer, "peer_scope": peer_scope, "peer_n": peer_n, "dev_peer": dev_peer,
+            "order_id": t.get("orderId"), "small": small, "instrument_known": bool(instr), "eod_stale": eod_stale,
         }
 
         def add(kind, severity, text, **extra):
@@ -227,84 +266,51 @@ def check_trades(
                            "title": KINDS[kind], "text": f"{head}\n{text}",
                            "details": {**trade_details, **extra}})
 
-        # 1. цена против эталона (сравниваем с ценой ПРЕДЫДУЩЕГО дня, чтобы скачок эталона
-        #    в день сделки не «узаконил» ошибочную цену)
-        price_flagged = False
-        if price is not None and price <= 0:
-            add("price_invalid", "critical", "Цена сделки нулевая или отрицательная")
-            price_flagged = True
-        elif checks.get("price_vs_eod", True) and price:
-            ref, dev = (ref_prev, dev_prev) if ref_prev else (ref_day, dev_day)
-            if ref and dev is not None and abs(dev) > thr:
-                ratio = price / ref
-                hint = scale_hint(ratio) or ("1/x — перевёрнутая котировка" if inverse_hint(price, ref) else None)
-                txt = refs_txt + f" · порог ±{thr * 100:g}%"
+        # 1. некорректные цена / количество — проверяем у всех сделок, даже мелких
+        if checks.get("invalid", True):
+            if price is not None and price <= 0:
+                add("price_invalid", "critical", "Цена сделки нулевая или отрицательная")
+            if amount is None or amount <= 0:
+                add("qty_invalid", "critical", f"Количество: {fmt_num(amount)}")
+
+        # 2. цена против рынка (EOD Unity + другие сделки)
+        if checks.get("price", True) and price and price > 0 and not small and (eod_ref or peer):
+            # Кратную ошибку (в 3+ раза, ×100, ÷100, 1/x) определяет главный эталон: свежий EOD Unity,
+            # без него — медиана других сделок, без неё — устаревший EOD. Так сделка по правильной цене
+            # не попадёт в аномалии, даже если остальные в этот день прошли по сломанной цене.
+            main_ref = eod_ref if (eod_ref and not eod_stale) else (peer or eod_ref)
+            ratio = price / main_ref
+            extreme = ratio >= EXTREME_RATIO or ratio <= 1 / EXTREME_RATIO
+            hint = scale_hint(ratio) or ("1/x — перевёрнутая котировка" if inverse_hint(price, main_ref) else None)
+            devs = [d for d in ((None if eod_stale else dev_eod), dev_peer) if d is not None]
+            if hint or extreme or (devs and all(abs(d) > thr for d in devs)):
+                txt = f"{refs_txt} · порог ±{thr * 100:g}%"
                 if hint:
                     txt += f"\nПохоже на ошибку масштаба: {hint}"
                 if instr.get("priceUnit") and instr.get("priceUnit") != "CURRENCY_PER_UNIT":
                     txt += f" · priceUnit={instr.get('priceUnit')}"
-                add("price_vs_eod", _severity(dev, thr, hint), txt, hint=hint)
-                price_flagged = True
+                worst = max(devs, key=abs) if devs else None
+                add("price_vs_market", "critical" if extreme else _severity(worst, thr, hint), txt, hint=hint)
 
-        # 2. цена против медианы других сделок по тому же инструменту за день
-        if (checks.get("price_vs_peers", True) and not price_flagged and price and pm
-                and dev_peer is not None and abs(dev_peer) > peer_thr):
-            hint = scale_hint(price / pm)
-            n = len(peer_prices[(iid, td_raw)])
-            add("price_vs_peers", _severity(dev_peer, peer_thr, hint),
-                f"Медиана {n} сделок за день: {fmt_num(pm)} ({fmt_pct(dev_peer)}) · {refs_txt}"
-                + (f"\nПохоже на ошибку масштаба: {hint}" if hint else ""), hint=hint)
-
-        # 3. количество
-        if checks.get("qty", True):
-            min_size = _f(instr.get("minOrderSize"))
-            med = amount_median.get(iid)
-            if amount is None or amount <= 0:
-                add("qty_invalid", "critical", f"Количество: {fmt_num(amount)}")
-            elif min_size and amount < min_size * 0.999:
-                add("qty_min_size", "warning", f"Количество {fmt_num(amount)} < minOrderSize {fmt_num(min_size)}")
-            elif med and amount / med >= qty_ratio:
-                add("qty_outlier", "warning",
-                    f"Количество в {amount / med:,.0f} раз больше медианы по инструменту ({fmt_num(med)})".replace(",", " "))
-
-        # 4. согласованность: quoteAmount ≈ amount × price (× lotSize, ÷100 для пенсов/облигаций)
-        if checks.get("amount_mismatch", True) and amount and price and quote_amount:
+        # 3. согласованность: quoteAmount ≈ amount × price (× lotSize, ÷100 для пенсов/облигаций).
+        #    Без параметров инструмента множитель (×50, ×100 у фьючерсов/опционов) неизвестен — пропускаем.
+        if (checks.get("amount_mismatch", True) and instr and not small
+                and amount and price and quote_amount):
             lot = _f(instr.get("lotSize")) or 1.0
             base_q = abs(amount * price)
-            mults = {1.0, lot, 0.01, lot / 100}
-            expected = [base_q * m for m in mults if m > 0]
+            expected = [base_q * m for m in {1.0, lot, 0.01, lot / 100} if m > 0]
             q = abs(quote_amount)
             best = min(expected, key=lambda e: abs(q - e))
-            allowed = best * tol + abs(markup) + abs(comm or 0)
+            allowed = best * tol + abs(markup) + abs(comm or 0) + 1.0   # +1 — округление сумм до центов
             if abs(q - best) > allowed:
                 add("amount_mismatch", "warning",
                     f"quoteAmount {fmt_num(quote_amount)}, ожидалось ≈ {fmt_num(base_q)}"
                     + (f" (× lotSize {fmt_num(lot)} = {fmt_num(base_q * lot)})" if lot != 1 else ""),
                     expected=base_q)
 
-        # 5. крупная сделка (в валюте котировки инструмента)
-        if checks.get("big_notional", True) and max_notional and quote_amount and abs(quote_amount) >= max_notional:
-            add("big_notional", "warning",
-                f"Сумма сделки {fmt_num(quote_amount)} (в валюте котировки) ≥ {fmt_num(max_notional)}")
-
-        # 6. реализованный PnL
-        if checks.get("pnl", True) and pnl:
-            bal = _f((balances.get(acc) or {}).get("balance")) if acc is not None else None
-            big_abs = pnl_abs and abs(pnl) >= pnl_abs
-            big_rel = pnl_bal_pct and bal and bal > 0 and abs(pnl) >= pnl_bal_pct * bal and abs(pnl) >= 1000
-            if big_abs or big_rel:
-                parts = [f"closedPnl {fmt_num(pnl)}"]
-                if bal:
-                    parts.append(f"{abs(pnl) / bal * 100:.0f}% от баланса {fmt_num(bal)}")
-                add("pnl_big", "critical" if (big_abs and big_rel) else "warning", " · ".join(parts), balance=bal)
-
-        # 7. комиссия
-        if checks.get("commission", True) and comm is not None:
-            if comm < 0:
-                add("commission", "warning", f"Отрицательная комиссия: {fmt_num(comm)}")
-            elif comm_pct and quote_amount and abs(quote_amount) > 0 and comm > comm_pct * abs(quote_amount):
-                add("commission", "warning",
-                    f"Комиссия {fmt_num(comm)} = {comm / abs(quote_amount) * 100:.1f}% от суммы {fmt_num(quote_amount)}")
+        # 4. отрицательная комиссия
+        if checks.get("commission", True) and comm is not None and comm < 0:
+            add("commission", "warning", f"Отрицательная комиссия: {fmt_num(comm)}")
 
         rows.append({**trade_details, "trade_id": tid, "account_id": acc, "instrument_id": iid, "ticker": ticker,
                      "trade_date": str(td_raw or ""), "flags": flags})

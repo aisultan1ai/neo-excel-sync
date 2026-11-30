@@ -13,8 +13,8 @@ from core.database import get_db, to_jsonb
 log = logging.getLogger(__name__)
 
 # Пороги по категориям Unity (FX, FU, EQ, BO, OP, CFD, CASH): допустимое отклонение цены сделки
-# от эталона в %. Ошибки, ради которых всё затевается, — это разы и порядки (100 → 1),
-# поэтому пороги умышленно широкие, чтобы не шуметь на обычной волатильности.
+# от рынка в % (и от EOD Unity, и от медианы других сделок). Ошибки, ради которых всё затевается,
+# — это разы и порядки (100 → 1), поэтому пороги умышленно широкие.
 DEFAULT_SETTINGS: dict = {
     "enabled": False,
     "chat_id": "",
@@ -29,33 +29,28 @@ DEFAULT_SETTINGS: dict = {
     "max_alerts_in_telegram": 40,
 
     "checks": {
-        "price_vs_eod": True,
-        "price_vs_peers": True,
-        "eod_jump": True,
-        "qty": True,
-        "amount_mismatch": True,
-        "big_notional": True,
-        "pnl": True,
-        "commission": True,
+        "price": True,              # цена против рынка (EOD Unity + медиана других сделок)
+        "eod_jump": True,           # скачок эталонной цены день-к-дню
+        "amount_mismatch": True,    # сумма ≠ количество × цена
+        "invalid": True,            # цена или количество ≤ 0
+        "commission": True,         # отрицательная комиссия
         "instrument_changed": True,
         "balance_jump": True,
     },
 
-    "price_dev_pct": {"default": 15, "FX": 10, "EQ": 15, "BO": 5, "FU": 15, "CFD": 15, "OP": 60},
-    "peer_dev_pct": 20,
-    "peer_min_trades": 3,
+    "price_dev_pct": {"default": 20, "FX": 10, "EQ": 20, "BO": 10, "FU": 20, "CFD": 20, "OP": 60},
+    "peer_min_trades": 3,           # минимум сделок, чтобы считать медиану цены
+    "min_trade_amount": 100,        # сделки меньше (в валюте котировки) по цене и сумме не проверяются
     "eod_jump_pct": 40,
     "eod_jump_scope": "traded",     # traded = инструменты со сделками в окне; all = все инструменты брокера
-    "qty_outlier_ratio": 100,
     "amount_tolerance_pct": 3,
-    "max_trade_notional": 10_000_000,
-    "pnl_abs": 250_000,
-    "pnl_balance_pct": 50,
-    "commission_pct": 5,
     "balance_jump_ratio": 3,
     "balance_jump_abs": 1_000_000,
     "balance_min": 10_000,
 }
+
+# Проверки прежней версии → новые ключи (чтобы выключенная пользователем проверка не включилась сама)
+_LEGACY_CHECKS = {"price_vs_eod": "price", "qty": "invalid"}
 
 DDL = [
     """CREATE TABLE IF NOT EXISTS tm_settings (
@@ -181,7 +176,15 @@ def get_settings() -> dict:
     with get_db() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SELECT data, updated_by, updated_at FROM tm_settings WHERE id = 1")
         row = cur.fetchone() or {}
-    s = _merge(DEFAULT_SETTINGS, row.get("data") or {})
+    data = copy.deepcopy(row.get("data") or {})
+    old_checks = data.get("checks") or {}
+    for old, new in _LEGACY_CHECKS.items():
+        if old in old_checks and new not in old_checks:
+            old_checks[new] = old_checks[old]
+    s = _merge(DEFAULT_SETTINGS, data)
+    # только актуальные ключи: устаревшие пороги/проверки прежней версии в интерфейс не отдаём
+    s = {k: s[k] for k in DEFAULT_SETTINGS}
+    s["checks"] = {k: bool(s["checks"].get(k, v)) for k, v in DEFAULT_SETTINGS["checks"].items()}
     s["_updated_by"] = row.get("updated_by")
     s["_updated_at"] = row.get("updated_at")
     return s

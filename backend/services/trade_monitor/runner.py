@@ -293,7 +293,7 @@ def _execute(run_id: int, trigger: str, d_from: date, d_to: date, notify: bool, 
 
     # 5. правила по сделкам
     progress(f"Проверка {len(trades)} сделок…")
-    trade_alerts, rows = checks.check_trades(trades, instruments, book, cfg, balances)
+    trade_alerts, rows = checks.check_trades(trades, instruments, book, cfg)
     alerts += trade_alerts
 
     eod_rows: list[dict] = []
