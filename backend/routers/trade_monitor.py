@@ -315,7 +315,7 @@ class DeleteRunsIn(BaseModel):
 
 @router.post("/runs/delete")
 def delete_runs(req: DeleteRunsIn, user=Depends(require_access)):
-    ids, files, busy = tm_db.delete_runs(sorted(set(req.ids)))
+    ids, files, busy, alerts_deleted = tm_db.delete_runs(sorted(set(req.ids)))
     data_dir = runner.DATA_DIR.resolve()
     for name in files:
         try:
@@ -324,8 +324,8 @@ def delete_runs(req: DeleteRunsIn, user=Depends(require_access)):
                 path.unlink(missing_ok=True)
         except OSError:
             log.warning("trade monitor: не удалось удалить файл отчёта %s", name)
-    log.info("trade monitor: %s удалил запуски %s", user.username, ids)
-    return {"deleted": ids, "skipped_running": busy}
+    log.info("trade monitor: %s удалил запуски %s и аномалий: %d", user.username, ids, alerts_deleted)
+    return {"deleted": ids, "skipped_running": busy, "alerts_deleted": alerts_deleted}
 
 
 @router.get("/runs/{run_id}/report")

@@ -105,8 +105,8 @@ export default function CheckTab({ kinds, active, telegramReady }) {
     if (!ids.length) return;
     const ok = await confirm({
       title: ids.length === 1 ? `Удалить запуск #${ids[0]} из истории?` : `Удалить из истории запусков: ${ids.length}?`,
-      subtitle: "Удалятся записи запусков и их Excel-отчёты. Найденные аномалии остаются во вкладке «Аномалии» — "
-        + "по ним бот помнит, что уже отправлял в Telegram.",
+      subtitle: "Удалятся записи запусков, их Excel-отчёты и найденные ими аномалии (кроме тех, что нашёл и другой, "
+        + "оставшийся запуск). Если потом снова проверить этот период, такие аномалии найдутся заново и придут в Telegram повторно.",
       confirmText: "Удалить", danger: true,
     });
     if (!ok) return;
@@ -114,7 +114,7 @@ export default function CheckTab({ kinds, active, telegramReady }) {
     try {
       const { data } = await deleteRuns(ids);
       const n = data.deleted?.length || 0;
-      if (n) toast.success(n === 1 ? "Запуск удалён" : `Удалено запусков: ${n}`);
+      if (n) toast.success(`${n === 1 ? "Запуск удалён" : `Удалено запусков: ${n}`} · аномалий: ${data.alerts_deleted || 0}`);
       if (data.skipped_running?.length) toast.warn(`Выполняющиеся запуски не удалены: #${data.skipped_running.join(", #")}`);
       if (run && data.deleted?.includes(run.id)) { stopPoll(); setRun(null); setAlerts([]); }
       setSelected([]);

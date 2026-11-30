@@ -157,6 +157,10 @@ def init_tables():
             for sql in DDL:
                 cur.execute(sql)
             cur.execute("INSERT INTO tm_settings (id) VALUES (1) ON CONFLICT DO NOTHING")
+            # аномалии запусков, удалённых до того, как удаление стало убирать и их
+            n = delete_orphan_alerts(cur)
+            if n:
+                log.info("Trade monitor: удалено аномалий от удалённых запусков: %d", n)
     log.info("Trade monitor tables initialized.")
 
 
@@ -354,12 +358,26 @@ def clear_report_file(run_id: int) -> None:
     update_run(run_id, report_file=None)
 
 
-def delete_runs(run_ids: list[int]) -> tuple[list[int], list[str], list[int]]:
-    """Удаляет завершённые запуски (выполняющиеся не трогает).
-    Возвращает (удалённые id, имена их Excel-файлов, пропущенные как выполняющиеся).
-    Аномалии остаются: по ним бот помнит, что уже находил и отправлял в Telegram."""
+# Аномалия «осиротела», если её не нашёл ни один оставшийся запуск: нет связи в tm_run_alerts
+# и last_run_id (у запусков, сделанных до появления tm_run_alerts) не ведёт на существующий запуск.
+_DELETE_ORPHAN_ALERTS = """
+    DELETE FROM tm_alerts a
+    WHERE NOT EXISTS (SELECT 1 FROM tm_run_alerts ra WHERE ra.alert_id = a.id)
+      AND (a.last_run_id IS NULL OR NOT EXISTS (SELECT 1 FROM tm_runs r WHERE r.id = a.last_run_id))
+"""
+
+
+def delete_orphan_alerts(cur) -> int:
+    cur.execute(_DELETE_ORPHAN_ALERTS)
+    return cur.rowcount
+
+
+def delete_runs(run_ids: list[int]) -> tuple[list[int], list[str], list[int], int]:
+    """Удаляет завершённые запуски (выполняющиеся не трогает) вместе с найденными ими аномалиями.
+    Аномалию, которую нашёл и другой, оставшийся запуск, не трогаем — она нужна в его результатах.
+    Возвращает (удалённые id, имена их Excel-файлов, пропущенные как выполняющиеся, удалено аномалий)."""
     if not run_ids:
-        return [], [], []
+        return [], [], [], 0
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT id FROM tm_runs WHERE id = ANY(%s) AND status = 'running'", (list(run_ids),))
@@ -368,11 +386,13 @@ def delete_runs(run_ids: list[int]) -> tuple[list[int], list[str], list[int]]:
                         (list(run_ids),))
             rows = cur.fetchall()
             ids = [r[0] for r in rows]
-            if ids:   # ссылки аномалий на удалённые запуски обнуляем
+            alerts_deleted = 0
+            if ids:   # связи tm_run_alerts удалились каскадно; ссылки на удалённые запуски обнуляем
                 cur.execute("UPDATE tm_alerts SET last_run_id = NULL WHERE last_run_id = ANY(%s)", (ids,))
                 cur.execute("UPDATE tm_alerts SET first_run_id = NULL WHERE first_run_id = ANY(%s)", (ids,))
+                alerts_deleted = delete_orphan_alerts(cur)
         conn.commit()
-    return ids, [r[1] for r in rows if r[1]], busy
+    return ids, [r[1] for r in rows if r[1]], busy, alerts_deleted
 
 
 # ── Алерты ───────────────────────────────────────────────────────────────────
