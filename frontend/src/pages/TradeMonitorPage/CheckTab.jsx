@@ -158,6 +158,16 @@ export default function CheckTab({ kinds, active, telegramReady }) {
                 <Stat label="Критичных" value={st.critical} color={st.critical ? T.red : T.ink} />
               </div>
               {st.trades_excluded ? <div style={{ ...T.small, marginBottom: 10 }}>Пропущено сделок по исключённым счетам: {st.trades_excluded}</div> : null}
+              {st.eod_unavailable?.length ? (
+                <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8, marginBottom: 12, fontSize: 12, color: "#92400e", lineHeight: 1.5 }}>
+                  <b>
+                    {st.eod_days_ok === 0
+                      ? "Unity не отдал эталонные цены (EOD) ни за один день — сверка цен с эталоном не выполнялась."
+                      : "Нет эталонных цен (EOD) за некоторые дни — для них цены сравнивались с ближайшим предыдущим EOD."}
+                  </b>
+                  {st.eod_unavailable.map((e) => <div key={e.date}>{fmtDate(e.date)}: {e.error}</div>)}
+                </div>
+              ) : null}
               <AlertsTable items={alerts} kinds={kinds} onStatus={handleStatus} busyId={busyId} maxHeight={520} />
             </>
           )}
@@ -193,6 +203,7 @@ export default function CheckTab({ kinds, active, telegramReady }) {
                       <td style={S.td} title={r.error || r.progress || ""}>
                         <Pill bg={rs.bg} fg={rs.fg}>{r.status === "running" && <Loader2 size={10} style={S.spin} />}{rs.label}</Pill>
                         {r.stats?.telegram_error ? <div style={{ ...T.small, color: T.amber, fontSize: 11 }}>Telegram: ошибка</div> : null}
+                        {r.stats?.eod_unavailable?.length ? <div style={{ ...T.small, color: T.amber, fontSize: 11 }}>нет EOD: {r.stats.eod_unavailable.length} дн.</div> : null}
                       </td>
                       <td style={{ ...S.td, ...S.num }}>{r.stats?.trades ?? "—"}</td>
                       <td style={{ ...S.td, ...S.num, color: r.stats?.critical ? T.red : T.ink }}>

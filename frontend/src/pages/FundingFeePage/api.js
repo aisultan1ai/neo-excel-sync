@@ -49,11 +49,3 @@ export const saveMapping = (id, data) => api.put(`/ff/cashout-mapping/${id}`, da
 export const sendCashout = (data) => api.post("/ff/cashout", data);
 
 export const getHistory = (params) => api.get("/ff/cashout/history", { params });
-
-// ─── schedules ───────────────────────────────────────────────────────────────
-
-export const getSchedules = () => api.get("/ff/cashout/schedules");
-
-export const saveSchedule = (id, data) => api.put(`/ff/cashout/schedules/${id}`, data);
-
-export const deleteSchedule = (id) => api.delete(`/ff/cashout/schedules/${id}`);

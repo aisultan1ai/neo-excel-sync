@@ -51,7 +51,6 @@ export const PERIOD_PRESETS = [
   { label: "6 месяцев",     start: () => daysAgo(179),   end: todayStr },
 ];
 
-export const WEEKDAYS = ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
 // ─── design tokens ────────────────────────────────────────────────────────────
 

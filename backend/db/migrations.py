@@ -267,6 +267,9 @@ def init_cashout_tables():
                 )
             """)
             safe_ddl(cur, "ALTER TABLE ff_cashout_history ADD COLUMN IF NOT EXISTS transaction_type TEXT NOT NULL DEFAULT 'cashout'")
+            # Автоматические кешауты по расписанию отключены — старые расписания выключаем,
+            # чтобы ничего не отправилось, даже если где-то запущен старый образ шедулера.
+            safe_ddl(cur, "UPDATE ff_cashout_schedules SET enabled = FALSE WHERE enabled")
             safe_ddl(cur, "CREATE INDEX IF NOT EXISTS idx_co_hist_account ON ff_cashout_history(ff_account_id)")
             safe_ddl(cur, "CREATE INDEX IF NOT EXISTS idx_co_hist_created ON ff_cashout_history(created_at)")
             safe_ddl(cur, "ALTER TABLE ff_unity_config ADD COLUMN IF NOT EXISTS owner_id INTEGER REFERENCES users(id) ON DELETE CASCADE")

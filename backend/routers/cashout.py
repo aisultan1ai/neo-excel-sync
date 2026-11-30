@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from core.constants import TransactionType, TriggeredBy, ScheduleFrequency
+from core.constants import TransactionType, TriggeredBy
 from core.deps import get_current_user, require_admin, ff_get_user, ff_check_account
 from db import cashout as cashout_manager
 from db import funding as funding_manager
@@ -35,13 +35,6 @@ class CashoutRequest(BaseModel):
     end_date: Optional[str] = None
     comment: Optional[str] = None
     internal_comment: Optional[str] = None
-
-
-class CashoutScheduleUpsert(BaseModel):
-    ff_account_id: int
-    frequency: ScheduleFrequency
-    day_of_period: int
-    enabled: bool = True
 
 
 # ── Unity Config ───────────────────────────────────────────────
@@ -219,53 +212,6 @@ async def ff_cashout_history(
         if not [a["id"] for a in accounts]:
             return []
     return cashout_manager.get_cashout_history(ff_account_id, limit)
-
-
-# ── Schedules ──────────────────────────────────────────────────
-
-@router.get("/cashout/schedules")
-async def ff_list_schedules(current_user: str = Depends(get_current_user)):
-    user = ff_get_user(current_user)
-    if user.is_admin:
-        return cashout_manager.get_cashout_schedules()
-    accounts = funding_manager.get_ff_accounts(user.id, False)
-    result = []
-    for acc in accounts:
-        result.extend(cashout_manager.get_cashout_schedules(acc["id"]))
-    return result
-
-
-@router.put("/cashout/schedules/{ff_account_id}")
-async def ff_upsert_schedule(
-    ff_account_id: int,
-    req: CashoutScheduleUpsert,
-    current_user: str = Depends(get_current_user),
-):
-    user = ff_get_user(current_user)
-    account = ff_check_account(ff_account_id, user)
-    if req.frequency == ScheduleFrequency.MONTHLY and not (1 <= req.day_of_period <= 28):
-        raise HTTPException(400, "day_of_period for monthly must be 1-28")
-    if req.frequency == ScheduleFrequency.WEEKLY and not (1 <= req.day_of_period <= 7):
-        raise HTTPException(400, "day_of_period for weekly must be 1-7")
-    result = cashout_manager.upsert_cashout_schedule(
-        ff_account_id, req.frequency.value, req.day_of_period, req.enabled
-    )
-    cashout_manager.log_ff_action(user.id, user.username, "schedule_upsert", {
-        "account_id": ff_account_id, "account_name": account["name"],
-        "frequency": req.frequency.value, "day_of_period": req.day_of_period, "enabled": req.enabled,
-    })
-    return result or {"ok": True}
-
-
-@router.delete("/cashout/schedules/{ff_account_id}")
-async def ff_delete_schedule(ff_account_id: int, current_user: str = Depends(get_current_user)):
-    user = ff_get_user(current_user)
-    account = ff_check_account(ff_account_id, user)
-    cashout_manager.delete_cashout_schedule_by_account(ff_account_id)
-    cashout_manager.log_ff_action(user.id, user.username, "schedule_delete", {
-        "account_id": ff_account_id, "account_name": account["name"]
-    })
-    return {"ok": True}
 
 
 # ── Admin ──────────────────────────────────────────────────────

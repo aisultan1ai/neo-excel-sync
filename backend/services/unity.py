@@ -88,6 +88,18 @@ def _retry_after_s(resp: requests.Response) -> float:
         return 1.0
 
 
+def _raise_with_body(resp: requests.Response, endpoint: str) -> None:
+    """Как raise_for_status, но с текстом ответа Unity (там объяснение причины, например для 412).
+    URL с параметрами в сообщение не включаем — только эндпоинт."""
+    if resp.status_code < 400:
+        return
+    body = (resp.text or "").strip().replace("\n", " ")[:300]
+    raise requests.HTTPError(
+        f"Unity {endpoint}: HTTP {resp.status_code} {resp.reason}" + (f" — {body}" if body else ""),
+        response=resp,
+    )
+
+
 def _csv(values) -> str:
     """Массивы с explode:false передаются через запятую."""
     return ",".join(str(v) for v in values)
@@ -100,7 +112,7 @@ def _get(base_url: str, auth_token: str, endpoint: str, params) -> dict:
         for attempt in range(_MAX_RETRIES + 1):
             resp = requests.get(url, headers=headers, params=params, timeout=60)
             if resp.status_code != 429:
-                resp.raise_for_status()
+                _raise_with_body(resp, endpoint)
                 return resp.json()
             wait = _retry_after_s(resp)
             if wait > _MAX_WAIT_S or attempt == _MAX_RETRIES:

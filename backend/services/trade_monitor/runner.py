@@ -16,6 +16,8 @@ from contextlib import contextmanager
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 
+import requests
+
 from core.database import get_db_connection
 from db import cashout as cashout_db
 from db import trade_monitor as tm_db
@@ -99,20 +101,47 @@ def _days(d_from: date, d_to: date) -> list[date]:
 
 # ── загрузка данных ──────────────────────────────────────────────────────────
 
-def _load_eod(base: str, token: str, dates: list[date], today: date) -> dict[date, dict[int, float]]:
-    """EOD по датам: из кеша БД; свежие (последние EOD_REFRESH_DAYS) и отсутствующие — из Unity."""
+def _load_eod(base: str, token: str, dates: list[date], today: date
+              ) -> tuple[dict[date, dict[int, float]], list[dict]]:
+    """EOD по датам: из кеша БД; свежие (последние EOD_REFRESH_DAYS) и отсутствующие — из Unity.
+
+    Если Unity не отдаёт EOD за конкретную дату (например, 412 — день ещё не закрыт / нет расчёта),
+    проверка не падает: дата остаётся без эталона (сравнение пойдёт с ближайшим предыдущим днём),
+    а причина возвращается во втором значении и попадает в результат запуска."""
     closed = [d for d in dates if d < today]
     cached = tm_db.cached_eod_days(closed)
     fresh_border = today - timedelta(days=EOD_REFRESH_DAYS)
     out = tm_db.load_eod([d for d in closed if d in cached and d < fresh_border])
+    errors: list[dict] = []
     for d in dates:
         if d in out and out[d]:
             continue
-        rates = unity.get_eod_rates(base, token, d.isoformat())
+        try:
+            rates = unity.get_eod_rates(base, token, d.isoformat())
+        except requests.HTTPError as e:
+            code = e.response.status_code if e.response is not None else None
+            if code in (401, 403):      # нет доступа к API — это общая проблема, а не одной даты
+                raise
+            body = ((e.response.text if e.response is not None else "") or "").strip().replace("\n", " ")
+            log.warning("trade monitor: eodRates %s → HTTP %s %s", d, code, body[:300])
+            errors.append({"date": d.isoformat(), "error": f"HTTP {code}" + (f": {body[:200]}" if body else "")})
+            out[d] = {}
+            continue                    # не кешируем — в следующий раз попробуем снова
         out[d] = rates
         if d < today and (rates or d < fresh_border):
             tm_db.save_eod(d, rates)
-    return out
+    return out, errors
+
+
+def eod_warning(stats: dict) -> str | None:
+    """Текст предупреждения о датах без эталонных цен (для Telegram/интерфейса)."""
+    bad = stats.get("eod_unavailable") or []
+    if not bad:
+        return None
+    days = ", ".join(f"{b['date'][8:10]}.{b['date'][5:7]}" for b in bad[:10]) + ("…" if len(bad) > 10 else "")
+    if stats.get("eod_days_ok") == 0:
+        return f"Unity не отдал эталонные цены (EOD) ни за один день ({days}) — сверка цен с эталоном не выполнялась"
+    return f"Нет эталонных цен (EOD) за: {days} — для этих дней цены сравнивались с ближайшим предыдущим EOD"
 
 
 def _account_name(a: dict) -> str | None:
@@ -191,6 +220,9 @@ def _notify(cfg: dict, trigger: str, d_from: date, d_to: date, saved: list[dict]
         head.append(f"⚠️ Новых аномалий: <b>{len(to_send)}</b>" + (f" (критичных: <b>{crit}</b>)" if crit else ""))
     else:
         head.append("✅ Новых аномалий не найдено")
+    warn = eod_warning(stats)
+    if warn:
+        head.append(f"⚠️ {telegram.esc(warn)}")
 
     limit = max(1, int(cfg.get("max_alerts_in_telegram") or 40))
     blocks = ["\n".join(head)] + [_alert_html(a, cfg, names) for a in to_send[:limit]]
@@ -256,7 +288,8 @@ def _execute(run_id: int, trigger: str, d_from: date, d_to: date, notify: bool, 
     # 4. эталонные цены (EOD): период + неделя до него, чтобы было с чем сравнить первый день
     eod_dates = _days(d_from - timedelta(days=EOD_BACK_DAYS), min(d_to, today))
     progress(f"Эталонные цены EOD ({len(eod_dates)} дн.)…")
-    book = checks.EodBook(_load_eod(base, token, eod_dates, today))
+    eod_map, eod_errors = _load_eod(base, token, eod_dates, today)
+    book = checks.EodBook(eod_map)
 
     # 5. правила по сделкам
     progress(f"Проверка {len(trades)} сделок…")
@@ -303,6 +336,9 @@ def _execute(run_id: int, trigger: str, d_from: date, d_to: date, notify: bool, 
         "critical": sum(1 for a in saved if a.get("severity") == "critical"),
         "by_kind": dict(Counter(a["kind"] for a in saved)),
     }
+    if eod_errors:
+        stats["eod_unavailable"] = eod_errors
+        stats["eod_days_ok"] = sum(1 for d in eod_dates if eod_map.get(d))
 
     notified, tg_err = False, None
     if notify:
@@ -318,6 +354,8 @@ def _execute(run_id: int, trigger: str, d_from: date, d_to: date, notify: bool, 
                 "Период сделок": f"{d_from} — {d_to}", "Сделок проверено": len(trades),
                 "Исключено счетов": len(excluded), "Аномалий": len(saved), "Из них новых": len(new),
                 "Сформирован (UTC)": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")}
+        for e in eod_errors:
+            meta[f"Нет EOD за {e['date']}"] = e["error"]
         path = DATA_DIR / f"run_{run_id}.xlsx"
         path.write_bytes(build_report(rows, saved, eod_rows, balances, meta))
         report_file = path.name

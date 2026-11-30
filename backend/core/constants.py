@@ -17,9 +17,4 @@ class TriggeredBy(str, Enum):
     SCHEDULE = "schedule"
 
 
-class ScheduleFrequency(str, Enum):
-    MONTHLY = "monthly"
-    WEEKLY = "weekly"
-
-
 VALID_EXCHANGE_TYPES = {e.value for e in ExchangeType}

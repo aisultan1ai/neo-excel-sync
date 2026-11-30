@@ -84,13 +84,12 @@ export const Modal = ({ title, onClose, children, width = 460 }) => (
 
 // ─── tab nav ──────────────────────────────────────────────────────────────────
 
-import { List, BarChart2, TrendingUp, Calendar, Settings } from "lucide-react";
+import { List, BarChart2, TrendingUp, Settings } from "lucide-react";
 
 const TABS = [
   { id: "accounts", label: "Аккаунты",   Icon: List },
   { id: "data",     label: "Данные",     Icon: BarChart2 },
   { id: "history",  label: "Транзакции", Icon: TrendingUp },
-  { id: "schedule", label: "Расписание", Icon: Calendar },
   { id: "settings", label: "Настройки",  Icon: Settings },
 ];
 

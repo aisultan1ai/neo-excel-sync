@@ -9,7 +9,6 @@ import { getAccounts, deleteAccount as apiDeleteAccount } from "./api";
 import AccountsTab    from "./AccountsTab";
 import DataTab        from "./DataTab";
 import HistoryTab     from "./HistoryTab";
-import ScheduleTab    from "./ScheduleTab";
 import SettingsTab    from "./SettingsTab";
 import AddAccountModal from "./AddAccountModal";
 
@@ -116,9 +115,6 @@ export default function FundingFeePage() {
       </div>
       <div style={{ display: activeTab === "history"  ? undefined : "none" }}>
         <HistoryTab accounts={accounts} tz={tz} />
-      </div>
-      <div style={{ display: activeTab === "schedule" ? undefined : "none" }}>
-        <ScheduleTab accounts={accounts} />
       </div>
       <div style={{ display: activeTab === "settings" ? undefined : "none" }}>
         <SettingsTab accounts={accounts} tz={tz} onTzChange={handleTzChange} />

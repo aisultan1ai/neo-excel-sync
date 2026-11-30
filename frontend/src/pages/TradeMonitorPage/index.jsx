@@ -54,7 +54,7 @@ export default function TradeMonitorPage() {
 
   const toggle = async () => {
     if (enabled) {
-      const ok = await confirm({ title: "Остановить бота мониторинга?", subtitle: "Ежедневные и внутридневные проверки и алерты в Telegram прекратятся до повторного запуска. Контейнер neo_scheduler продолжит работать (на нём также плановые кешауты), ручная проверка останется доступна.", confirmText: "Остановить", danger: true });
+      const ok = await confirm({ title: "Остановить бота мониторинга?", subtitle: "Ежедневные и внутридневные проверки и алерты в Telegram прекратятся до повторного запуска. Ручная проверка останется доступна.", confirmText: "Остановить", danger: true });
       if (!ok) return;
     }
     setToggling(true);
