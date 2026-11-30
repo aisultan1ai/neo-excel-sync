@@ -53,6 +53,9 @@ services:
       INIT_ADMIN_IS_ADMIN: ${INIT_ADMIN_IS_ADMIN}
       INCOME_USERS: ${INCOME_USERS:-}
       FERNET_KEY: ${FERNET_KEY}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      UNITY_BASE_URL: ${UNITY_BASE_URL:-}
+      UNITY_AUTH_TOKEN: ${UNITY_AUTH_TOKEN:-}
     volumes:
       - ./backend/data:/app/data
       - ./backend/uploads:/app/uploads
@@ -86,12 +89,15 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       FERNET_KEY: ${FERNET_KEY}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      UNITY_BASE_URL: ${UNITY_BASE_URL:-}
+      UNITY_AUTH_TOKEN: ${UNITY_AUTH_TOKEN:-}
     volumes:
       - ./backend/data:/app/data
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: 512M
           cpus: "0.5"
     logging:
       driver: "json-file"

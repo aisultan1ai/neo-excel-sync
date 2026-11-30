@@ -387,6 +387,7 @@ def init_all():
     init_investor_reports_tables()
     init_income_tables()
     init_crypto_tx_tables()
+    init_trade_monitor_tables()
 
 
 def init_crypto_tx_tables():
@@ -404,3 +405,11 @@ def init_income_tables():
         income_db.fail_stale_runs()
     except Exception as e:
         log.error("init_income_tables error: %s", e, exc_info=True)
+
+
+def init_trade_monitor_tables():
+    from db import trade_monitor as tm_db
+    try:
+        tm_db.init_tables()
+    except Exception as e:
+        log.error("init_trade_monitor_tables error: %s", e, exc_info=True)

@@ -182,3 +182,71 @@ def get_instrument_details(base_url: str, auth_token: str, instrument_ids: list,
         for item in data.get("items") or []:
             result[item.get("id")] = item
     return result
+
+
+# ── Мониторинг сделок: данные по всему брокеру ────────────────────────────────
+
+def get_broker_trades(
+    base_url: str, auth_token: str, from_date: str, to_date: str,
+    trade_type: str = "DIRECT", page_size: int = 500,
+) -> list:
+    """Сделки ВСЕХ счетов брокера за период (без фильтра accountId).
+
+    Стоимость запроса в Unity растёт с шириной диапазона дат, поэтому идём по одному дню."""
+    items: list = []
+    for day, _ in _date_windows(from_date, to_date, 1):
+        offset = 0
+        while True:
+            data = _get(base_url, auth_token, "/api/v1/trades", {
+                "tradeType": trade_type,
+                "fromTradeDate": day,
+                "toTradeDate": day,
+                "dir": "ASC",
+                "offset": offset,
+                "limit": page_size,
+            }) or {}
+            page = data.get("items") or []
+            items.extend(page)
+            offset += len(page)
+            total = data.get("total")
+            if not page or (total is not None and offset >= total):
+                break
+    return items
+
+
+def get_eod_rates(base_url: str, auth_token: str, on_date: str) -> dict:
+    """{instrumentId: rate} — эталонные цены закрытия дня (End of day) из Unity."""
+    data = _get(base_url, auth_token, "/api/v1/eodRates", {"date": on_date}) or {}
+    items = data.get("items") if isinstance(data, dict) else data
+    result: dict = {}
+    for it in items or []:
+        iid, rate = it.get("instrumentId"), it.get("rate")
+        if iid is not None and rate is not None:
+            result[int(iid)] = float(rate)
+    return result
+
+
+def get_all_accounts(base_url: str, auth_token: str, page_size: int = 500) -> list:
+    """Все счета брокера (с полем balance) — постранично по 500."""
+    items: list = []
+    offset = 0
+    while True:
+        data = _get(base_url, auth_token, "/api/v1/accounts",
+                    {"offset": offset, "limit": page_size, "dir": "ASC"}) or {}
+        page = data.get("items") if isinstance(data, dict) else data
+        page = page or []
+        items.extend(page)
+        offset += len(page)
+        total = data.get("total") if isinstance(data, dict) else None
+        if not page or len(page) < page_size or (total is not None and offset >= total):
+            break
+    return items
+
+
+def get_balance_history(
+    base_url: str, auth_token: str, account_id, asset_id, from_date: str, to_date: str,
+) -> list:
+    data = _get(base_url, auth_token, "/api/v1/balanceHistory", {
+        "accountId": account_id, "assetId": asset_id, "from": from_date, "to": to_date,
+    })
+    return data if isinstance(data, list) else []

@@ -32,6 +32,7 @@ from routers import (
     investor_reports,
     income,
     crypto_tx,
+    trade_monitor,
 )
 from routers import balance_history
 
@@ -78,6 +79,7 @@ app.include_router(convert_template.router)
 app.include_router(investor_reports.router)
 app.include_router(income.router)
 app.include_router(crypto_tx.router)
+app.include_router(trade_monitor.router)
 
 _scheduler = BackgroundScheduler(timezone="UTC")
 

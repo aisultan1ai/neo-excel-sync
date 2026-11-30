@@ -27,6 +27,7 @@ import {
   FileText,
   Coins,
   Bitcoin,
+  ShieldAlert,
 } from "lucide-react";
 import { ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
@@ -48,6 +49,7 @@ import ConvertTemplatePage from "./pages/ConvertTemplatePage";
 import InvestorReportsPage from "./pages/InvestorReportsPage";
 import IncomePage from "./pages/IncomePage";
 import CryptoTxPage from "./pages/CryptoTxPage";
+import TradeMonitorPage from "./pages/TradeMonitorPage";
 
 
 // Подсветка
@@ -103,6 +105,7 @@ const AppLayout = ({ isAdmin, canIncome }) => {
           <NavButton to="/convert-template" icon={ArrowRightLeft} label="Конверт Шаблон" />
           <NavButton to="/investor-reports" icon={FileText} label="Отчёты инвесторов" />
           <NavButton to="/crypto-tx" icon={Bitcoin} label="Крипто-транзакции" />
+          <NavButton to="/trade-monitor" icon={ShieldAlert} label="Бот мониторинга сделок" />
           {canIncome && <NavButton to="/income" icon={Coins} label="Доходы" />}
           {isAdmin && <NavButton to="/backlog" icon={ClipboardList} label="BackLog" />}
 
@@ -212,6 +215,7 @@ function App() {
             <Route path="/investor-reports" element={<InvestorReportsPage />} />
             {canIncome && <Route path="/income" element={<IncomePage />} />}
             <Route path="/crypto-tx" element={<CryptoTxPage />} />
+            <Route path="/trade-monitor" element={<TradeMonitorPage />} />
             <Route path="/profile" element={<ProfilePage onLogout={handleLogout} />} />
             <Route path="/settings" element={<SettingsPage />} />
             {isAdmin && <Route path="/backlog" element={<BackLogPage />} />}
