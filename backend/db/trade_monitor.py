@@ -142,6 +142,18 @@ DDL = [
         rate DOUBLE PRECISION NOT NULL,
         PRIMARY KEY (rate_date, instrument_id)
     )""",
+    # цены сделок по дням (медиана по инструменту) — эталон на случай, когда Unity не отдаёт EOD
+    """CREATE TABLE IF NOT EXISTS tm_trade_price_days (
+        trade_date DATE PRIMARY KEY,
+        count INTEGER NOT NULL DEFAULT 0,
+        saved_at TIMESTAMPTZ DEFAULT NOW()
+    )""",
+    """CREATE TABLE IF NOT EXISTS tm_trade_prices (
+        trade_date DATE NOT NULL,
+        instrument_id BIGINT NOT NULL,
+        price DOUBLE PRECISION NOT NULL,
+        PRIMARY KEY (trade_date, instrument_id)
+    )""",
 ]
 
 
@@ -623,5 +635,34 @@ def save_eod(rate_date: date, rates: dict[int, float]) -> None:
                 """INSERT INTO tm_eod_days (rate_date, count, fetched_at) VALUES (%s, %s, NOW())
                    ON CONFLICT (rate_date) DO UPDATE SET count = EXCLUDED.count, fetched_at = NOW()""",
                 (rate_date, len(rates)),
+            )
+        conn.commit()
+
+
+# ── Цены сделок по дням ──────────────────────────────────────────────────────
+
+def load_trade_prices(dates: list[date]) -> dict[date, dict[int, float]]:
+    """{дата: {instrument_id: медиана}} — только дни, которые уже сохранены (в т.ч. пустые)."""
+    with get_db() as conn, conn.cursor() as cur:
+        cur.execute("SELECT trade_date FROM tm_trade_price_days WHERE trade_date = ANY(%s)", (list(dates),))
+        out: dict[date, dict[int, float]] = {r[0]: {} for r in cur.fetchall()}
+        cur.execute("SELECT trade_date, instrument_id, price FROM tm_trade_prices WHERE trade_date = ANY(%s)",
+                    (list(out),))
+        for d, iid, price in cur.fetchall():
+            out[d][int(iid)] = float(price)
+    return out
+
+
+def save_trade_prices(trade_date: date, prices: dict[int, float]) -> None:
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM tm_trade_prices WHERE trade_date = %s", (trade_date,))
+            if prices:
+                execute_values(cur, "INSERT INTO tm_trade_prices (trade_date, instrument_id, price) VALUES %s",
+                               [(trade_date, iid, p) for iid, p in prices.items()], page_size=2000)
+            cur.execute(
+                """INSERT INTO tm_trade_price_days (trade_date, count, saved_at) VALUES (%s, %s, NOW())
+                   ON CONFLICT (trade_date) DO UPDATE SET count = EXCLUDED.count, saved_at = NOW()""",
+                (trade_date, len(prices)),
             )
         conn.commit()

@@ -82,9 +82,10 @@ def build_report(trade_rows: list[dict], alerts: list[dict], eod_rows: list[dict
         "Дата", "Время (UTC)", "ID сделки", "Счёт", "Клиент", "Инструмент", "Категория", "Сторона",
         "Количество", "Цена", "Сумма (quoteAmount)", "Комиссия", "Closed PnL",
         "EOD пред. дня", "Дата EOD", "Откл. от EOD пред., %", "EOD дня сделки", "Откл. от EOD дня, %",
+        "Цена сделок прошлых дней", "Прошлые дни: по дату", "Откл. от прошлых дней, %",
         "Медиана цен других сделок", "Медиана за", "Откл. от медианы, %", "lotSize", "priceUnit",
         "Не проверялась (мелкая)", "Флаги",
-    ], [11, 20, 16, 11, 22, 14, 9, 8, 13, 13, 15, 11, 13, 13, 11, 12, 13, 12, 13, 10, 12, 9, 16, 12, 40])
+    ], [11, 20, 16, 11, 22, 14, 9, 8, 13, 13, 15, 11, 13, 13, 11, 12, 13, 12, 13, 12, 12, 13, 10, 12, 9, 16, 12, 40])
     for r in sorted(trade_rows, key=lambda x: (x.get("trade_date") or "", str(x.get("transact_time") or ""))):
         acc = r.get("account_id")
         flags = r.get("flags") or []
@@ -95,6 +96,7 @@ def build_report(trade_rows: list[dict], alerts: list[dict], eod_rows: list[dict
             r.get("amount"), r.get("price"), r.get("quote_amount"), r.get("commission"), r.get("closed_pnl"),
             r.get("ref_prev"), r.get("ref_prev_date"), _pct(r.get("dev_prev")),
             r.get("ref_day"), _pct(r.get("dev_day")),
+            r.get("hist_ref"), r.get("hist_date"), _pct(r.get("dev_hist")),
             r.get("peer_median"), r.get("peer_scope"), _pct(r.get("dev_peer")),
             r.get("lot_size"), r.get("price_unit"),
             "да" if r.get("small") else "",

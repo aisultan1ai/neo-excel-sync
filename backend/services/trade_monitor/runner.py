@@ -33,6 +33,8 @@ DATA_DIR = Path(__file__).resolve().parents[2] / "data" / "trade_monitor"
 REPORT_KEEP_DAYS = 30
 EOD_BACK_DAYS = 7              # сколько дней до начала периода грузим EOD, чтобы найти «предыдущую» цену
 EOD_REFRESH_DAYS = 7           # EOD за последние N дней перечитываем из Unity (могли исправить)
+EOD_SEARCH_DAYS = 45           # если за период нет ни одного EOD — насколько далеко искать последний закрытый день
+HISTORY_DAYS = 7               # сколько дней до периода брать цены сделок, когда нет свежего EOD
 MAX_BALANCE_DETAILS = 60       # лимит запросов balanceHistory за один запуск
 MAX_MANUAL_DAYS = 31
 _LOCK_ID = 5_380_777
@@ -133,15 +135,80 @@ def _load_eod(base: str, token: str, dates: list[date], today: date
     return out, errors
 
 
+def _find_last_closed(base: str, token: str, before: date, today: date) -> dict[date, dict[int, float]]:
+    """Последний закрытый день раньше `before` (идём назад по одному дню, не дальше EOD_SEARCH_DAYS)."""
+    for k in range(1, EOD_SEARCH_DAYS + 1):
+        d = before - timedelta(days=k)
+        found, errors = _load_eod(base, token, [d], today)
+        if found.get(d):
+            return {d: found[d]}
+        if errors and not errors[0]["error"].startswith("HTTP 412"):
+            break               # сбой API, а не «день не закрыт» — не долбим дальше
+    return {}
+
+
+def _eod_missing(eod_map: dict[date, dict[int, float]], d_from: date, d_to: date) -> bool:
+    """Есть ли в периоде день, для которого нет свежего EOD (за предыдущие EOD_MAX_AGE_DAYS дней)."""
+    ok = {d for d, r in eod_map.items() if r}
+    return any(not any(d - timedelta(days=k) in ok for k in range(1, checks.EOD_MAX_AGE_DAYS + 1))
+               for d in _days(d_from, d_to))
+
+
+def _load_history(base: str, token: str, d_from: date, excluded: set[int], cfg: dict
+                  ) -> tuple[dict[date, dict[int, float]], str | None]:
+    """Цены сделок за HISTORY_DAYS дней до периода: из БД, недостающие дни — из Unity.
+    Если догрузить не удалось, проверка продолжается с тем, что есть (причина — во втором значении)."""
+    dates = _days(d_from - timedelta(days=HISTORY_DAYS), d_from - timedelta(days=1))
+    out = tm_db.load_trade_prices(dates)
+    for d in reversed(dates):
+        if d in out:
+            continue
+        try:
+            raw = unity.get_broker_trades(base, token, d.isoformat(), d.isoformat())
+        except (requests.RequestException, unity.UnityRateLimitError) as e:
+            log.warning("trade monitor: сделки прошлых дней %s: %s", d, e)
+            return out, str(e)[:200]
+        day = [t for t in raw if t.get("accountId") is None or int(t["accountId"]) not in excluded]
+        out[d] = checks.daily_medians(day, cfg).get(d, {})
+        tm_db.save_trade_prices(d, out[d])
+    return out, None
+
+
+def _ranges_txt(days: list[date]) -> str:
+    """[23.11, 24.11, 25.11, 28.11] → «23.11–25.11, 28.11»"""
+    parts: list[list[date]] = []
+    for d in sorted(days):
+        if parts and d - parts[-1][1] == timedelta(days=1):
+            parts[-1][1] = d
+        else:
+            parts.append([d, d])
+    f = lambda d: d.strftime("%d.%m")  # noqa: E731
+    return ", ".join(f(x) if x == y else f"{f(x)}–{f(y)}" for x, y in parts)
+
+
 def eod_warning(stats: dict) -> str | None:
-    """Текст предупреждения о датах без эталонных цен (для Telegram/интерфейса)."""
+    """Предупреждение о днях без эталонных цен (для Telegram и интерфейса)."""
     bad = stats.get("eod_unavailable") or []
     if not bad:
         return None
-    days = ", ".join(f"{b['date'][8:10]}.{b['date'][5:7]}" for b in bad[:10]) + ("…" if len(bad) > 10 else "")
-    if stats.get("eod_days_ok") == 0:
-        return f"Unity не отдал эталонные цены (EOD) ни за один день ({days}) — сверка цен с эталоном не выполнялась"
-    return f"Нет эталонных цен (EOD) за: {days} — для этих дней цены сравнивались с ближайшим предыдущим EOD"
+    bad_days = [date.fromisoformat(b["date"]) for b in bad]
+    if stats.get("eod_last_closed") and not stats.get("eod_days_ok"):
+        # последний закрытый день нашёлся раньше периода — между ними тоже ничего не закрыто
+        bad_days = _days(date.fromisoformat(stats["eod_last_closed"]) + timedelta(days=1), max(bad_days))
+    days = _ranges_txt(bad_days)
+    not_closed = all("not closed" in b["error"] for b in bad)
+    txt = (f"Unity ещё не закрыл дни {days}: эталонных цен (EOD) за них нет" if not_closed
+           else f"Нет эталонных цен (EOD) за {days}")
+    if stats.get("eod_last_closed"):
+        txt += f"; последний закрытый день: {_ranges_txt([date.fromisoformat(stats['eod_last_closed'])])}"
+    elif stats.get("eod_days_ok") == 0:
+        txt += f"; закрытых дней не нашлось и за {EOD_SEARCH_DAYS} дней до этого"
+    txt += "."
+    if stats.get("history_used"):
+        txt += " Грубые ошибки цены (в 3+ раза) проверены по ценам сделок за предыдущие дни."
+    if stats.get("history_error"):
+        txt += f" Цены предыдущих дней загружены не полностью: {stats['history_error']}."
+    return txt
 
 
 def _account_name(a: dict) -> str | None:
@@ -286,14 +353,29 @@ def _execute(run_id: int, trigger: str, d_from: date, d_to: date, notify: bool, 
     tm_db.save_instrument_snapshots(instruments)
 
     # 4. эталонные цены (EOD): период + неделя до него, чтобы было с чем сравнить первый день
-    eod_dates = _days(d_from - timedelta(days=EOD_BACK_DAYS), min(d_to, today))
+    #    (сегодняшний день ещё не может быть закрыт — его не запрашиваем)
+    eod_dates = _days(d_from - timedelta(days=EOD_BACK_DAYS), min(d_to, today - timedelta(days=1)))
     progress(f"Эталонные цены EOD ({len(eod_dates)} дн.)…")
     eod_map, eod_errors = _load_eod(base, token, eod_dates, today)
+    eod_days_ok = sum(1 for d in eod_dates if eod_map.get(d))
+    if not eod_days_ok:
+        progress("Поиск последнего закрытого дня в Unity…")
+        eod_map.update(_find_last_closed(base, token, eod_dates[0], today))
     book = checks.EodBook(eod_map)
+
+    #    нет свежего EOD → цены сделок за предыдущие дни. Цены самого периода сохраняем на будущее.
+    history, history_error, history_used = {}, None, _eod_missing(eod_map, d_from, d_to)
+    if history_used:
+        progress("Цены сделок за предыдущие дни…")
+        history, history_error = _load_history(base, token, d_from, excluded, cfg)
+    period_prices = checks.daily_medians(trades, cfg)
+    for d in _days(d_from, d_to):
+        if d < today:
+            tm_db.save_trade_prices(d, period_prices.get(d, {}))
 
     # 5. правила по сделкам
     progress(f"Проверка {len(trades)} сделок…")
-    trade_alerts, rows = checks.check_trades(trades, instruments, book, cfg)
+    trade_alerts, rows = checks.check_trades(trades, instruments, book, cfg, history)
     alerts += trade_alerts
 
     eod_rows: list[dict] = []
@@ -338,7 +420,15 @@ def _execute(run_id: int, trigger: str, d_from: date, d_to: date, notify: bool, 
     }
     if eod_errors:
         stats["eod_unavailable"] = eod_errors
-        stats["eod_days_ok"] = sum(1 for d in eod_dates if eod_map.get(d))
+        stats["eod_days_ok"] = eod_days_ok
+        last = max((d for d, r in eod_map.items() if r), default=None)
+        # «последний закрытый» — только если все более поздние дни Unity действительно не отдал
+        if last and date.fromisoformat(eod_errors[-1]["date"]) > last:
+            stats["eod_last_closed"] = last.isoformat()
+        stats["history_used"] = history_used
+        if history_error:
+            stats["history_error"] = history_error
+        stats["eod_warning"] = eod_warning(stats)
 
     notified, tg_err = False, None
     if notify:
@@ -354,6 +444,8 @@ def _execute(run_id: int, trigger: str, d_from: date, d_to: date, notify: bool, 
                 "Период сделок": f"{d_from} — {d_to}", "Сделок проверено": len(trades),
                 "Исключено счетов": len(excluded), "Аномалий": len(saved), "Из них новых": len(new),
                 "Сформирован (UTC)": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")}
+        if stats.get("eod_last_closed"):
+            meta["Последний закрытый день в Unity"] = stats["eod_last_closed"]
         for e in eod_errors:
             meta[f"Нет EOD за {e['date']}"] = e["error"]
         path = DATA_DIR / f"run_{run_id}.xlsx"

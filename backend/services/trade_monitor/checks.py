@@ -38,6 +38,14 @@ EOD_MAX_AGE_DAYS = 4
 # Цена в столько раз выше/ниже любого эталона (даже устаревшего) — аномалия всегда: так рынок за
 # несколько дней не ходит, это ошибка цены/масштаба, даже если она не совпала с «ровным» ×10/×100.
 EXTREME_RATIO = 3.0
+# Опцион за день может честно измениться в 3 раза; то же для инструментов, чьих параметров Unity не отдал
+# (в основном это опционы и фьючерсы).
+EXTREME_RATIO_OPTIONS = 10.0
+# Нет свежего EOD — грубые ошибки (в EXTREME_RATIO+ раз) ищем по ценам сделок прошлых дней: медиана
+# дневных медиан за последние HISTORY_POINTS торговых дней инструмента. Несколько дней, а не один, —
+# чтобы один день со сломанной ценой не стал эталоном для следующего.
+HISTORY_POINTS = 3
+HISTORY_MAX_AGE_DAYS = 10
 
 _SCALES = ((1000, "×1000"), (100, "×100"), (10, "×10"), (0.1, "÷10"), (0.01, "÷100"), (0.001, "÷1000"))
 
@@ -151,11 +159,54 @@ def _median_map(groups: dict, min_n: int) -> dict:
     return {k: (statistics.median(v), len(v)) for k, v in groups.items() if len(v) >= min_n}
 
 
+def _day_prices(trades: list[dict], min_amount: float) -> dict[tuple, list[float]]:
+    """{(instrumentId, 'YYYY-MM-DD'): [цены]} — без мелких сделок: цена у них искажена округлением."""
+    out: dict[tuple, list[float]] = defaultdict(list)
+    for t in trades:
+        iid, p = t.get("instrumentId"), _f(t.get("price"))
+        if iid is None or not p or p <= 0:
+            continue
+        size = _f(t.get("quoteAmount"))
+        size = abs(size) if size is not None else abs((_f(t.get("amount")) or 0) * p)
+        if min_amount and size < min_amount:
+            continue
+        out[(iid, str(t.get("tradeDate") or "")[:10])].append(p)
+    return out
+
+
+def daily_medians(trades: list[dict], cfg: dict) -> dict[date, dict[int, float]]:
+    """{дата: {instrumentId: медиана цен сделок}} — история цен на случай, когда нет EOD."""
+    out: dict[date, dict[int, float]] = defaultdict(dict)
+    for (iid, d), prices in _day_prices(trades, float(cfg.get("min_trade_amount") or 0)).items():
+        if d:
+            out[date.fromisoformat(d)][iid] = statistics.median(prices)
+    return dict(out)
+
+
+class PriceHistory:
+    """Цены сделок прошлых дней: {дата: {instrumentId: медиана}}."""
+
+    def __init__(self, by_date: dict[date, dict[int, float]]):
+        self.points: dict[int, list[tuple[date, float]]] = defaultdict(list)
+        for d in sorted(by_date):
+            for iid, p in by_date[d].items():
+                self.points[iid].append((d, p))
+
+    def ref(self, iid, d: date) -> tuple[date | None, float | None, int]:
+        """(последний день со сделками до d, медиана последних HISTORY_POINTS дней, сколько дней взято)."""
+        first = d - timedelta(days=HISTORY_MAX_AGE_DAYS)
+        pts = [(dd, p) for dd, p in self.points.get(iid, []) if first <= dd < d][-HISTORY_POINTS:]
+        if not pts:
+            return None, None, 0
+        return pts[-1][0], statistics.median(p for _, p in pts), len(pts)
+
+
 def check_trades(
     trades: list[dict],
     instruments: dict[int, dict],
     eod: EodBook,
     cfg: dict,
+    history: dict[date, dict[int, float]] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Проверки по сделкам. Возвращает (алерты, строки для Excel).
 
@@ -165,8 +216,10 @@ def check_trades(
         медиана сделок за соседние дни, ±1 день: за неделю цена волатильной бумаги уходит далеко).
     Аномалия — когда цена отличается от ВСЕХ доступных эталонов больше порога категории:
     если рынок реально сдвинулся или эталон Unity устарел, другие сделки клиентов это подтверждают.
-    Ошибка масштаба (×10, ×100, ÷100…, перевёрнутая котировка) относительно любого эталона —
-    аномалия всегда: так ловится и случай, когда весь день торговали по сломанной цене.
+    Грубая ошибка (в 3+ раза, ×100, ÷100, перевёрнутая котировка) — аномалия всегда. Её определяет
+    главный эталон: свежий EOD → цены сделок прошлых дней (history + дни самого периода) → EOD последнего
+    закрытого дня → другие сделки за день. Сделки того же дня — в последнюю очередь: если весь день
+    торговали по сломанной цене, они эту цену только подтвердят.
     Сделки меньше min_trade_amount (в валюте котировки) по цене и сумме не проверяются."""
     checks = cfg.get("checks") or {}
     alerts: list[dict] = []
@@ -176,16 +229,8 @@ def check_trades(
     min_peers = max(int(cfg.get("peer_min_trades") or 3), 2)
     tol = float(cfg.get("amount_tolerance_pct", 3)) / 100
 
-    day_prices: dict[tuple, list[float]] = defaultdict(list)
-    for t in trades:
-        iid, p = t.get("instrumentId"), _f(t.get("price"))
-        if iid is None or not p or p <= 0:
-            continue
-        size = _f(t.get("quoteAmount"))
-        size = abs(size) if size is not None else abs((_f(t.get("amount")) or 0) * p)
-        if min_amount and size < min_amount:
-            continue        # мелкие сделки в медиану не берём: цена у них искажена округлением
-        day_prices[(iid, str(t.get("tradeDate") or "")[:10])].append(p)
+    day_prices = _day_prices(trades, min_amount)
+    hist = PriceHistory({**(history or {}), **daily_medians(trades, cfg)})
     day_median = _median_map(day_prices, min_peers)
     near_cache: dict[tuple, tuple | None] = {}
 
@@ -232,9 +277,13 @@ def check_trades(
             peer, peer_n, peer_scope = None, 0, None
         dev_peer = _dev(price, peer)
         thr = price_threshold(cfg, category)
+        # цены прошлых дней нужны, только когда нет свежего EOD
+        hist_date, hist_ref, hist_n = (hist.ref(iid, td) if td and (eod_ref is None or eod_stale)
+                                       else (None, None, 0))
+        dev_hist = _dev(price, hist_ref)
         # «Мелкая» — по количеству × рыночной цене, а не по сумме самой сделки: при ошибке ÷100
         # сумма тоже становится в 100 раз меньше, и такую сделку нельзя пропускать.
-        est = max([abs(quote_amount or 0)] + [abs((amount or 0) * r) for r in (eod_ref, peer) if r])
+        est = max([abs(quote_amount or 0)] + [abs((amount or 0) * r) for r in (eod_ref, hist_ref, peer) if r])
         small = bool(min_amount) and est < min_amount
 
         base = {
@@ -244,8 +293,11 @@ def check_trades(
         head = f"Счёт {acc} · {ticker} · {side} {fmt_num(amount)} @ {fmt_num(price)}"
         refs = []
         if eod_ref is not None:
-            refs.append(f"EOD {_ddmm(eod_ref_date)}{' (устарел)' if eod_stale else ''}: "
-                        f"{fmt_num(eod_ref)} ({fmt_pct(dev_eod)})")
+            last_closed = eod_stale and eod.dates and eod_ref_date == eod.dates[-1]
+            stale_txt = " (последний закрытый день)" if last_closed else " (устарел)" if eod_stale else ""
+            refs.append(f"EOD {_ddmm(eod_ref_date)}{stale_txt}: {fmt_num(eod_ref)} ({fmt_pct(dev_eod)})")
+        if hist_ref is not None:
+            refs.append(f"сделки прошлых дней (по {_ddmm(hist_date)}): {fmt_num(hist_ref)} ({fmt_pct(dev_hist)})")
         if peer is not None:
             refs.append(f"медиана {peer_n} сделок за {peer_scope}: "
                         f"{fmt_num(peer)} ({fmt_pct(dev_peer)})")
@@ -257,6 +309,8 @@ def check_trades(
             "ref_prev_date": str(ref_prev_date) if ref_prev_date else None, "ref_prev": ref_prev,
             "ref_day": ref_day, "dev_prev": dev_prev, "dev_day": dev_day,
             "peer_median": peer, "peer_scope": peer_scope, "peer_n": peer_n, "dev_peer": dev_peer,
+            "hist_ref": hist_ref, "hist_date": str(hist_date) if hist_date else None, "hist_days": hist_n,
+            "dev_hist": dev_hist,
             "order_id": t.get("orderId"), "small": small, "instrument_known": bool(instr), "eod_stale": eod_stale,
         }
 
@@ -274,17 +328,20 @@ def check_trades(
                 add("qty_invalid", "critical", f"Количество: {fmt_num(amount)}")
 
         # 2. цена против рынка (EOD Unity + другие сделки)
-        if checks.get("price", True) and price and price > 0 and not small and (eod_ref or peer):
-            # Кратную ошибку (в 3+ раза, ×100, ÷100, 1/x) определяет главный эталон: свежий EOD Unity,
-            # без него — медиана других сделок, без неё — устаревший EOD. Так сделка по правильной цене
-            # не попадёт в аномалии, даже если остальные в этот день прошли по сломанной цене.
-            main_ref = eod_ref if (eod_ref and not eod_stale) else (peer or eod_ref)
+        if checks.get("price", True) and price and price > 0 and not small and (eod_ref or hist_ref or peer):
+            fresh_eod = None if eod_stale else eod_ref
+            main_ref = fresh_eod or hist_ref or eod_ref or peer
             ratio = price / main_ref
-            extreme = ratio >= EXTREME_RATIO or ratio <= 1 / EXTREME_RATIO
+            limit = EXTREME_RATIO_OPTIONS if category == "OP" or not instr else EXTREME_RATIO
+            extreme = ratio >= limit or ratio <= 1 / limit
             hint = scale_hint(ratio) or ("1/x — перевёрнутая котировка" if inverse_hint(price, main_ref) else None)
             devs = [d for d in ((None if eod_stale else dev_eod), dev_peer) if d is not None]
             if hint or extreme or (devs and all(abs(d) > thr for d in devs)):
                 txt = f"{refs_txt} · порог ±{thr * 100:g}%"
+                if extreme:
+                    times = ratio if ratio >= 1 else 1 / ratio
+                    times_txt = f"{times:.0f} раз" if times >= 10 else f"{times:.1f} раза"
+                    txt += f"\nЦена в {times_txt} {'выше' if ratio >= 1 else 'ниже'} эталона {fmt_num(main_ref)}"
                 if hint:
                     txt += f"\nПохоже на ошибку масштаба: {hint}"
                 if instr.get("priceUnit") and instr.get("priceUnit") != "CURRENCY_PER_UNIT":

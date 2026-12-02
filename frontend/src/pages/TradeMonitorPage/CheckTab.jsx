@@ -136,7 +136,8 @@ export default function CheckTab({ kinds, active, telegramReady }) {
         <CardTitle>Проверить сделки за период</CardTitle>
         <p style={{ ...T.small, marginTop: 0, marginBottom: 14 }}>
           Загружаются DIRECT-сделки всех клиентов из Unity. Цена сравнивается с эталоном Unity (EOD <b>предыдущего дня</b>)
-          и с медианой цен других сделок по инструменту; проверяются сумма = количество × цена, цена/количество ≤ 0, отрицательная комиссия,
+          и с медианой цен других сделок по инструменту; если Unity ещё не закрыл дни и EOD нет, грубые ошибки ищутся
+          по ценам сделок за предыдущие дни. Также проверяются сумма = количество × цена, цена/количество ≤ 0, отрицательная комиссия,
           параметры инструментов и балансы. Мелкие сделки (меньше порога в настройках) по цене и сумме не проверяются.
           Результат — список аномалий и Excel со всеми сделками.
           Исключённые счета не проверяются. Период — до 31 дня.
@@ -195,11 +196,9 @@ export default function CheckTab({ kinds, active, telegramReady }) {
               {st.eod_unavailable?.length ? (
                 <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8, marginBottom: 12, fontSize: 12, color: "#92400e", lineHeight: 1.5 }}>
                   <b>
-                    {st.eod_days_ok === 0
-                      ? "Unity не отдал эталонные цены (EOD) ни за один день — сверка цен с эталоном не выполнялась."
-                      : "Нет эталонных цен (EOD) за некоторые дни — для них цены сравнивались с ближайшим предыдущим EOD."}
+                    {st.eod_warning || "Unity не отдал эталонные цены (EOD) за часть дней."}
                   </b>
-                  {st.eod_unavailable.map((e) => <div key={e.date}>{fmtDate(e.date)}: {e.error}</div>)}
+                  <div>Ответ Unity: {[...new Set(st.eod_unavailable.map((e) => e.error))].join("; ")}</div>
                 </div>
               ) : null}
               {hiddenExcluded ? <div style={{ ...T.small, marginBottom: 8 }}>Скрыто аномалий по исключённым счетам: {hiddenExcluded}</div> : null}
