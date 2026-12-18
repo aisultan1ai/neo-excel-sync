@@ -256,11 +256,18 @@ def _alert_html(a: dict, cfg: dict, names: dict[int, dict]) -> str:
         name = (names.get(int(acc)) or {}).get("account_name")
         if name:
             text = text.replace(f"Счёт {acc}", f"Счёт {acc} ({name})", 1)
-    lines = [f"{_EMOJI.get(a.get('severity'), '⚪')} <b>{esc(a.get('title'))}</b>", esc(text)]
     d = a.get("details") or {}
+    if a.get("kind") == "transfer" and cfg.get("show_client_names"):
+        for acc_id, nm in ((a.get("account_id"), d.get("debit_name")), (a.get("counter_account_id"), d.get("credit_name"))):
+            if acc_id and nm:
+                text = text.replace(f"чёт {acc_id}", f"чёт {acc_id} ({nm})", 1)
+    lines = [f"{_EMOJI.get(a.get('severity'), '⚪')} <b>{esc(a.get('title'))}</b>", esc(text)]
     if a.get("trade_id"):
         tt = str(d.get("transact_time") or a.get("event_date") or "").replace("T", " ").replace("Z", " UTC")
         lines.append(f"Сделка <code>{esc(a['trade_id'])}</code> · {esc(tt)}")
+    elif d.get("transaction_id"):
+        tt = str(d.get("time") or a.get("event_date") or "").replace("T", " ").replace("Z", " UTC")
+        lines.append(f"Транзакция <code>{esc(d['transaction_id'])}</code> · {esc(tt)}")
     return "\n".join(lines)
 
 
@@ -282,7 +289,8 @@ def _notify(cfg: dict, trigger: str, d_from: date, d_to: date, saved: list[dict]
     crit = sum(1 for a in to_send if a.get("severity") == "critical")
     head = [f"📊 <b>Мониторинг сделок</b> · {_period_txt(d_from, d_to)} · {TRIGGER_LABEL.get(trigger, trigger)}",
             f"Сделок: {stats.get('trades', 0)} · инструментов: {stats.get('instruments', 0)}"
-            + (f" · счетов: {stats['accounts']}" if stats.get("accounts") else "")]
+            + (f" · счетов: {stats['accounts']}" if stats.get("accounts") else "")
+            + (f" · переводов: {stats['transfers']}" if stats.get("transfers") is not None else "")]
     if to_send:
         head.append(f"⚠️ Новых аномалий: <b>{len(to_send)}</b>" + (f" (критичных: <b>{crit}</b>)" if crit else ""))
     else:
@@ -339,6 +347,27 @@ def _execute(run_id: int, trigger: str, d_from: date, d_to: date, notify: bool, 
     trades = [t for t in raw if t.get("accountId") is None or int(t["accountId"]) not in excluded]
     traded_ids = {int(t["instrumentId"]) for t in trades if t.get("instrumentId") is not None}
 
+    # 2б. переводы между счетами (транзакции TRANSFER) — кто, с какого счёта на какой, свой ли это счёт
+    alerts: list[dict] = []
+    transfer_rows: list[dict] = []
+    transfers_n = None
+    if on.get("transfer", True):
+        progress(f"Загрузка переводов за {_period_txt(d_from, d_to)}…")
+        txs = unity.get_broker_transactions(base, token, d_from.isoformat(), d_to.isoformat(), ("TRANSFER",))
+        txs = [t for t in txs if not ({t.get("debitAccountId"), t.get("creditAccountId")} & excluded)]
+        transfers_n = len(txs)
+        if txs:
+            acc_ids = {int(x) for t in txs for x in (t.get("debitAccountId"), t.get("creditAccountId")) if x is not None}
+            progress(f"Счета переводов ({len(acc_ids)})…")
+            accs = {int(k): v for k, v in unity.get_accounts(base, token, list(acc_ids)).items()}
+            try:
+                assets = unity.get_assets(base, token)
+            except Exception as e:  # noqa: BLE001  — без кодов валют перевод всё равно покажем
+                log.warning("trade monitor: assets: %s", e)
+                assets = {}
+            tr_alerts, transfer_rows = checks.check_transfers(txs, accs, assets, cfg)
+            alerts += tr_alerts
+
     # 3. параметры инструментов (+ сравнение с прошлым снимком)
     progress(f"Параметры инструментов ({len(traded_ids)})…")
     watch_ids = set(traded_ids)
@@ -347,7 +376,6 @@ def _execute(run_id: int, trigger: str, d_from: date, d_to: date, notify: bool, 
     old_instr = tm_db.get_instrument_snapshots(list(watch_ids))
     instruments = unity.get_instrument_details(base, token, list(watch_ids)) if watch_ids else {}
     instruments = {int(k): v for k, v in instruments.items() if k is not None}
-    alerts: list[dict] = []
     if trigger != "intraday":
         alerts += checks.check_instrument_changes(old_instr, instruments, cfg, today)
     tm_db.save_instrument_snapshots(instruments)
@@ -418,6 +446,8 @@ def _execute(run_id: int, trigger: str, d_from: date, d_to: date, notify: bool, 
         "critical": sum(1 for a in saved if a.get("severity") == "critical"),
         "by_kind": dict(Counter(a["kind"] for a in saved)),
     }
+    if transfers_n is not None:
+        stats["transfers"] = transfers_n
     if eod_errors:
         stats["eod_unavailable"] = eod_errors
         stats["eod_days_ok"] = eod_days_ok
@@ -442,6 +472,7 @@ def _execute(run_id: int, trigger: str, d_from: date, d_to: date, notify: bool, 
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         meta = {"Запуск": f"#{run_id} · {TRIGGER_LABEL.get(trigger, trigger)}",
                 "Период сделок": f"{d_from} — {d_to}", "Сделок проверено": len(trades),
+                "Переводов между счетами": "не проверялись" if transfers_n is None else transfers_n,
                 "Исключено счетов": len(excluded), "Аномалий": len(saved), "Из них новых": len(new),
                 "Сформирован (UTC)": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")}
         if stats.get("eod_last_closed"):
@@ -449,7 +480,7 @@ def _execute(run_id: int, trigger: str, d_from: date, d_to: date, notify: bool, 
         for e in eod_errors:
             meta[f"Нет EOD за {e['date']}"] = e["error"]
         path = DATA_DIR / f"run_{run_id}.xlsx"
-        path.write_bytes(build_report(rows, saved, eod_rows, balances, meta))
+        path.write_bytes(build_report(rows, saved, eod_rows, balances, meta, transfer_rows))
         report_file = path.name
     except Exception:  # noqa: BLE001
         log.exception("trade monitor: excel report failed")

@@ -26,6 +26,7 @@ KINDS = {
     "eod_invalid":        "Эталонная цена ≤ 0",
     "instrument_changed": "Изменены параметры инструмента",
     "balance_jump":       "Резкое изменение баланса",
+    "transfer":           "Перевод между счетами",
 }
 
 # параметры инструмента, изменение которых ломает цены/суммы
@@ -490,3 +491,84 @@ def balance_alert(acc: int, name: str | None, prev_date, prev: float, cur_date, 
         "details": {"prev_date": str(prev_date), "prev_balance": prev, "balance": cur,
                     "external_transfers": external, "unexplained": unexplained, "account_name": name},
     }
+
+
+# ── переводы между счетами ───────────────────────────────────────────────────
+
+TRANSFER_REL = {
+    "own":     "между своими счетами",
+    "other":   "на счёт другого клиента",
+    "broker":  "со счётом брокера",
+    "unknown": "владелец счёта не определён",
+}
+
+
+def account_label(a: dict | None) -> str | None:
+    if not a:
+        return None
+    name = a.get("name") or a.get("clientProfileName")
+    if not name:
+        name = " ".join(x for x in (a.get("lastName"), a.get("firstName")) if x) or None
+    return name
+
+
+def transfer_relation(debit: dict | None, credit: dict | None) -> str:
+    """own — один клиент (clientProfileId) с обеих сторон; broker — один из счетов внутренний счёт брокера."""
+    if not debit or not credit:
+        return "unknown"
+    if "INTERNAL" in (debit.get("accountRelation"), credit.get("accountRelation")):
+        return "broker"
+    dp, cp = debit.get("clientProfileId"), credit.get("clientProfileId")
+    if dp is None or cp is None:
+        return "unknown"
+    return "own" if dp == cp else "other"
+
+
+def check_transfers(txs: list[dict], accounts: dict[int, dict], assets: dict[int, str],
+                    cfg: dict) -> tuple[list[dict], list[dict]]:
+    """Переводы (TRANSFER) между счетами: алерт на каждый перевод выше порога суммы.
+
+    transfer_scope: own — только между счетами одного клиента; all — все переводы.
+    Возвращает (алерты, строки для Excel)."""
+    scope = cfg.get("transfer_scope") or "all"
+    min_amount = float(cfg.get("transfer_min_amount") or 0)
+    alerts, rows = [], []
+    for t in txs:
+        if t.get("transactionType") not in (None, "TRANSFER") or t.get("id") is None:
+            continue
+        deb, cred = t.get("debitAccountId"), t.get("creditAccountId")
+        deb = int(deb) if deb is not None else None
+        cred = int(cred) if cred is not None else None
+        da, ca = accounts.get(deb), accounts.get(cred)
+        rel = transfer_relation(da, ca)
+        amount = abs(_f(t.get("amount")) or 0.0)
+        cur = assets.get(int(t["assetId"])) if t.get("assetId") is not None else None
+        alert = (scope == "all" or rel == "own") and amount >= min_amount
+        row = {
+            "transaction_id": t["id"], "date": t.get("transactDate"), "time": t.get("transactTime"),
+            "sub_type": t.get("transactionSubType"), "amount": amount, "currency": cur,
+            "debit_account": deb, "debit_name": account_label(da),
+            "debit_profile": (da or {}).get("clientProfileId"),
+            "credit_account": cred, "credit_name": account_label(ca),
+            "credit_profile": (ca or {}).get("clientProfileId"),
+            "relation": rel, "comment": t.get("comment"), "alerted": alert,
+        }
+        rows.append(row)
+        if not alert:
+            continue
+        title = "Перевод " + TRANSFER_REL[rel] if rel != "unknown" else KINDS["transfer"]
+        text = f"Счёт {deb} → счёт {cred}\nСумма {fmt_num(amount)}{' ' + cur if cur else ''}"
+        if rel == "unknown":
+            text += f" · {TRANSFER_REL[rel]}"
+        if t.get("comment"):
+            text += f"\nКомментарий: {str(t['comment'])[:200]}"
+        alerts.append({
+            "key": f"transfer:{t['id']}", "kind": "transfer", "severity": "warning",
+            "title": title, "account_id": deb, "counter_account_id": cred,
+            "instrument_id": None, "ticker": cur, "trade_id": None,
+            "event_date": t.get("transactDate"), "text": text,
+            "details": {k: row[k] for k in ("transaction_id", "time", "sub_type", "amount", "currency",
+                                           "debit_name", "credit_name", "debit_profile", "credit_profile",
+                                           "relation")},
+        })
+    return alerts, rows

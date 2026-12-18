@@ -98,15 +98,17 @@ export function AlertsTable({ items, kinds, onStatus, busyId, maxHeight = 640 })
               <tr key={a.id} style={{ background: a.status === "ok" ? "#fbfdfb" : undefined, opacity: a.status === "ok" ? 0.75 : 1 }}>
                 <td style={S.td}><Pill bg={sev.bg} fg={sev.fg}>{sev.label}</Pill></td>
                 <td style={{ ...S.td, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{fmtDate(a.event_date)}</td>
-                <td style={{ ...S.td, fontWeight: 600, minWidth: 170 }}>{kinds?.[a.kind] || a.title || a.kind}</td>
+                <td style={{ ...S.td, fontWeight: 600, minWidth: 170 }}>{(a.kind === "transfer" && a.title) || kinds?.[a.kind] || a.title || a.kind}</td>
                 <td style={{ ...S.td, whiteSpace: "nowrap" }}>
                   {a.account_id ? <span style={{ fontFamily: "var(--font-mono)" }}>{a.account_id}</span> : "—"}
+                  {a.counter_account_id ? <span style={{ fontFamily: "var(--font-mono)" }}> → {a.counter_account_id}</span> : null}
                   {a.account_name ? <div style={T.small}>{a.account_name}</div> : null}
                 </td>
                 <td style={{ ...S.td, whiteSpace: "nowrap" }}>{a.ticker || "—"}</td>
                 <td style={{ ...S.td, whiteSpace: "pre-wrap", fontSize: 12, lineHeight: 1.45, minWidth: 280 }}>
                   {a.message}
                   {a.trade_id ? <div style={{ ...T.small, marginTop: 2 }}>Сделка <span style={{ fontFamily: "var(--font-mono)" }}>{a.trade_id}</span></div> : null}
+                  {a.details?.transaction_id ? <div style={{ ...T.small, marginTop: 2 }}>Транзакция <span style={{ fontFamily: "var(--font-mono)" }}>{a.details.transaction_id}</span></div> : null}
                 </td>
                 <td style={{ ...S.td, whiteSpace: "nowrap" }}>
                   <Pill bg={st.bg} fg={st.fg}>{st.label}</Pill>

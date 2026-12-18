@@ -88,6 +88,8 @@ class SettingsPatch(BaseModel):
     balance_jump_ratio: float | None = Field(None, ge=0)
     balance_jump_abs: float | None = Field(None, ge=0)
     balance_min: float | None = Field(None, ge=0)
+    transfer_scope: str | None = None
+    transfer_min_amount: float | None = Field(None, ge=0)
     use_my_unity: bool | None = None
 
     @field_validator("run_time")
@@ -118,6 +120,13 @@ class SettingsPatch(BaseModel):
     def _scope(cls, v):
         if v is not None and v not in ("traded", "all"):
             raise ValueError("eod_jump_scope: traded или all")
+        return v
+
+    @field_validator("transfer_scope")
+    @classmethod
+    def _tscope(cls, v):
+        if v is not None and v not in ("own", "all"):
+            raise ValueError("transfer_scope: own или all")
         return v
 
     @field_validator("checks")

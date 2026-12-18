@@ -13,6 +13,7 @@ const CHECKS = [
   ["commission",         "Отрицательная комиссия",       "Комиссия по сделке меньше нуля."],
   ["instrument_changed", "Параметры инструмента",        "Изменились lotSize, priceUnit, mpi, minOrderSize, валюты, isInverse…"],
   ["balance_jump",       "Баланс счёта",                 "Резкий рост/падение баланса, не объяснённый вводом/выводом средств."],
+  ["transfer",           "Переводы между счетами",       "Каждый перевод (транзакция TRANSFER): с какого счёта на какой, между своими счетами клиента или нет."],
 ];
 
 const CAT_LABEL = { default: "По умолчанию", FX: "FX (валюты, крипто)", EQ: "EQ (акции)", BO: "BO (облигации)", FU: "FU (фьючерсы)", CFD: "CFD", OP: "OP (опционы)", CASH: "CASH" };
@@ -37,7 +38,7 @@ const FIELDS = [
   "chat_id", "run_time", "tz_offset_hours", "skip_weekends", "lookback_days", "intraday_interval_min",
   "show_client_names", "send_empty_summary", "max_alerts_in_telegram", "checks", "price_dev_pct",
   "peer_min_trades", "min_trade_amount", "eod_jump_pct", "eod_jump_scope", "amount_tolerance_pct",
-  "balance_jump_ratio", "balance_jump_abs", "balance_min",
+  "balance_jump_ratio", "balance_jump_abs", "balance_min", "transfer_scope", "transfer_min_amount",
 ];
 
 export default function SettingsTab({ settings, categories, onSaved }) {
@@ -190,6 +191,20 @@ export default function SettingsTab({ settings, categories, onSaved }) {
           <NumField label="Изменение в" value={d.balance_jump_ratio} onChange={set("balance_jump_ratio")} suffix="раз" width={90} hint="например 500 тыс → 1,5 млн при 3" />
           <NumField label="или на сумму от" value={d.balance_jump_abs} onChange={set("balance_jump_abs")} width={150} />
           <NumField label="Не смотреть счета меньше" value={d.balance_min} onChange={set("balance_min")} width={150} hint="мелкие счета не шумят" />
+        </Grid>
+
+        <div style={{ ...T.label, margin: "20px 0 8px" }}>Переводы между счетами (TRANSFER)</div>
+        <Grid>
+          <div className="input-group" style={{ margin: 0 }}>
+            <label className="input-label">Присылать</label>
+            <select className="text-input" value={d.transfer_scope} onChange={(e) => set("transfer_scope")(e.target.value)} style={{ width: 230 }}>
+              <option value="all">все переводы</option>
+              <option value="own">только между своими счетами</option>
+            </select>
+            <div style={{ ...T.small, fontSize: 11, marginTop: 4, maxWidth: 260 }}>«свои» — у обоих счетов один клиентский профиль Unity</div>
+          </div>
+          <NumField label="Не присылать переводы меньше" value={d.transfer_min_amount} onChange={set("transfer_min_amount")} width={150}
+            hint="в валюте перевода; 0 — все. В Excel попадают все переводы" />
         </Grid>
       </div>
 

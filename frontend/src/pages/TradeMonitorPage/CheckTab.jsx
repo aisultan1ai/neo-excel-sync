@@ -188,6 +188,7 @@ export default function CheckTab({ kinds, active, telegramReady }) {
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 14 }}>
                 <Stat label="Сделок проверено" value={st.trades} />
                 <Stat label="Инструментов" value={st.instruments} />
+                {st.transfers != null ? <Stat label="Переводов" value={st.transfers} /> : null}
                 <Stat label="Аномалий" value={st.alerts} color={st.alerts ? T.amber : T.green} />
                 <Stat label="Из них новых" value={st.alerts_new} />
                 <Stat label="Критичных" value={st.critical} color={st.critical ? T.red : T.ink} />

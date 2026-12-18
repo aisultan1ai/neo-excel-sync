@@ -262,3 +262,48 @@ def get_balance_history(
         "accountId": account_id, "assetId": asset_id, "from": from_date, "to": to_date,
     })
     return data if isinstance(data, list) else []
+
+
+def get_broker_transactions(
+    base_url: str, auth_token: str, from_date: str, to_date: str,
+    transaction_types: tuple[str, ...] = ("TRANSFER",), page_size: int = 500,
+) -> list:
+    """Транзакции ВСЕХ счетов брокера за период по типам (например, переводы между счетами).
+
+    Как и сделки, идём по одному дню: стоимость запроса в Unity растёт с шириной диапазона дат."""
+    items: list = []
+    for day, _ in _date_windows(from_date, to_date, 1):
+        offset = 0
+        while True:
+            data = _get(base_url, auth_token, "/api/v1/transactions", {
+                "transactionType": _csv(transaction_types),
+                "from": day,
+                "to": day,
+                "dir": "ASC",
+                "offset": offset,
+                "limit": page_size,
+            }) or {}
+            page = data.get("items") or []
+            items.extend(page)
+            offset += len(page)
+            total = data.get("total")
+            if not page or (total is not None and offset >= total):
+                break
+    return items
+
+
+def get_assets(base_url: str, auth_token: str, page_size: int = 500) -> dict:
+    """{assetId: code} — коды активов (валют), в которых считаются суммы транзакций."""
+    result: dict = {}
+    offset = 0
+    while True:
+        data = _get(base_url, auth_token, "/api/v1/assets", {"offset": offset, "limit": page_size}) or {}
+        page = data.get("assets") or data.get("items") or []
+        for a in page:
+            if a.get("id") is not None:
+                result[int(a["id"])] = a.get("code") or str(a["id"])
+        offset += len(page)
+        total = data.get("total")
+        if not page or len(page) < page_size or (total is not None and offset >= total):
+            break
+    return result

@@ -36,6 +36,7 @@ DEFAULT_SETTINGS: dict = {
         "commission": True,         # отрицательная комиссия
         "instrument_changed": True,
         "balance_jump": True,
+        "transfer": True,           # переводы между счетами (транзакции TRANSFER)
     },
 
     "price_dev_pct": {"default": 20, "FX": 10, "EQ": 20, "BO": 10, "FU": 20, "CFD": 20, "OP": 60},
@@ -47,6 +48,8 @@ DEFAULT_SETTINGS: dict = {
     "balance_jump_ratio": 3,
     "balance_jump_abs": 1_000_000,
     "balance_min": 10_000,
+    "transfer_scope": "all",        # own = только между счетами одного клиента; all = все переводы
+    "transfer_min_amount": 0,       # переводы меньше (в валюте перевода) не присылать
 }
 
 # Проверки прежней версии → новые ключи (чтобы выключенная пользователем проверка не включилась сама)
@@ -107,6 +110,8 @@ DDL = [
     "CREATE INDEX IF NOT EXISTS idx_tm_alerts_created ON tm_alerts(created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_tm_alerts_event ON tm_alerts(event_date)",
     "CREATE INDEX IF NOT EXISTS idx_tm_alerts_last_run ON tm_alerts(last_run_id)",
+    # второй счёт аномалии (счёт зачисления у перевода) — тоже учитывается при исключении счетов
+    "ALTER TABLE tm_alerts ADD COLUMN IF NOT EXISTS counter_account_id BIGINT",
     # какие аномалии нашёл каждый запуск (у запуска свой полный список, даже если позже
     # их нашёл и другой запуск); удаление запуска удаляет только связи, сами аномалии остаются
     """CREATE TABLE IF NOT EXISTS tm_run_alerts (
@@ -412,7 +417,7 @@ def delete_runs(run_ids: list[int]) -> tuple[list[int], list[str], list[int], in
 
 # ── Алерты ───────────────────────────────────────────────────────────────────
 
-_ALERT_COLS = ("id, alert_key, kind, severity, account_id, instrument_id, ticker, trade_id, event_date, "
+_ALERT_COLS = ("id, alert_key, kind, severity, account_id, counter_account_id, instrument_id, ticker, trade_id, event_date, "
                "title, message, details, status, sent, first_run_id, last_run_id, reviewed_by, reviewed_at, created_at")
 
 
@@ -422,7 +427,8 @@ def upsert_alerts(alerts: list[dict], run_id: int) -> list[dict]:
     if not alerts:
         return []
     rows = [(
-        a["key"], a["kind"], a.get("severity", "warning"), a.get("account_id"), a.get("instrument_id"),
+        a["key"], a["kind"], a.get("severity", "warning"), a.get("account_id"), a.get("counter_account_id"),
+        a.get("instrument_id"),
         a.get("ticker"), a.get("trade_id"), a.get("event_date"), a.get("title"), a.get("text"),
         to_jsonb(a.get("details") or {}), run_id, run_id,
     ) for a in alerts]
@@ -430,7 +436,8 @@ def upsert_alerts(alerts: list[dict], run_id: int) -> list[dict]:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             res = execute_values(
                 cur,
-                f"""INSERT INTO tm_alerts (alert_key, kind, severity, account_id, instrument_id, ticker, trade_id,
+                f"""INSERT INTO tm_alerts (alert_key, kind, severity, account_id, counter_account_id, instrument_id,
+                        ticker, trade_id,
                         event_date, title, message, details, first_run_id, last_run_id)
                     VALUES %s
                     ON CONFLICT (alert_key) DO UPDATE SET last_run_id = EXCLUDED.last_run_id
@@ -452,8 +459,9 @@ def mark_sent(alert_ids: list[int]) -> None:
         conn.commit()
 
 
-_NOT_EXCLUDED = "(account_id IS NULL OR account_id NOT IN (SELECT account_id FROM tm_excluded_accounts))"
-_IS_EXCLUDED = "account_id IN (SELECT account_id FROM tm_excluded_accounts)"
+_IS_EXCLUDED = ("(account_id IN (SELECT account_id FROM tm_excluded_accounts)"
+                " OR counter_account_id IN (SELECT account_id FROM tm_excluded_accounts))")
+_NOT_EXCLUDED = f"NOT COALESCE({_IS_EXCLUDED}, FALSE)"
 
 
 def list_alerts(status=None, kind=None, severity=None, date_from=None, date_to=None,
@@ -473,14 +481,15 @@ def list_alerts(status=None, kind=None, severity=None, date_from=None, date_to=N
     if date_to:
         where.append("event_date <= %s"); params.append(date_to)
     if account_id:
-        where.append("account_id = %s"); params.append(account_id)
+        where.append("(account_id = %s OR counter_account_id = %s)"); params += [account_id, account_id]
     if run_id:   # last_run_id — для запусков, сделанных до появления tm_run_alerts
         where.append("(id IN (SELECT alert_id FROM tm_run_alerts WHERE run_id = %s) OR last_run_id = %s)")
         params += [run_id, run_id]
     if q:
-        where.append("(ticker ILIKE %s OR message ILIKE %s OR trade_id ILIKE %s OR account_id::text = %s)")
+        where.append("(ticker ILIKE %s OR message ILIKE %s OR trade_id ILIKE %s OR account_id::text = %s"
+                     " OR counter_account_id::text = %s)")
         like = f"%{q}%"
-        params += [like, like, like, q.strip()]
+        params += [like, like, like, q.strip(), q.strip()]
     base_where = list(where)
     if not include_excluded:
         where.append(_NOT_EXCLUDED)

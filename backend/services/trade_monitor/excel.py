@@ -11,7 +11,7 @@ from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from .checks import KINDS
+from .checks import KINDS, TRANSFER_REL
 
 _HEAD_FILL = PatternFill("solid", fgColor="065A50")
 _HEAD_FONT = Font(bold=True, color="FFFFFF", size=10)
@@ -57,7 +57,7 @@ def _pct(v):
 
 
 def build_report(trade_rows: list[dict], alerts: list[dict], eod_rows: list[dict],
-                 accounts: dict[int, dict], meta: dict) -> bytes:
+                 accounts: dict[int, dict], meta: dict, transfer_rows: list[dict] | None = None) -> bytes:
     wb = openpyxl.Workbook(write_only=True)
     name_of = lambda acc: (accounts.get(int(acc)) or {}).get("account_name") if acc else None  # noqa: E731
 
@@ -111,6 +111,24 @@ def build_report(trade_rows: list[dict], alerts: list[dict], eod_rows: list[dict
         for r in eod_rows:
             sh.row([r["ticker"], r["instrument_id"], r["prev_date"], r["prev_rate"], r["date"], r["rate"],
                     _pct(r["dev"]), r.get("hint")])
+
+    # ── Переводы между счетами
+    if transfer_rows:
+        sh = _Sheet(wb, "Переводы", [
+            "Дата", "Время (UTC)", "ID транзакции", "Подтип", "Сумма", "Валюта",
+            "Со счёта", "Клиент (списание)", "Профиль", "На счёт", "Клиент (зачисление)", "Профиль",
+            "Тип перевода", "Комментарий", "В алертах",
+        ], [11, 20, 16, 12, 15, 8, 11, 24, 10, 11, 24, 10, 26, 40, 9])
+        for r in sorted(transfer_rows, key=lambda x: (x.get("date") or "", str(x.get("time") or ""))):
+            sh.row([
+                r.get("date"), str(r.get("time") or "").replace("T", " ").replace("Z", ""),
+                r.get("transaction_id"), r.get("sub_type"), r.get("amount"), r.get("currency"),
+                r.get("debit_account"), r.get("debit_name"), r.get("debit_profile"),
+                r.get("credit_account"), r.get("credit_name"), r.get("credit_profile"),
+                TRANSFER_REL.get(r.get("relation"), r.get("relation")), r.get("comment"),
+                "да" if r.get("alerted") else "",
+            ], _YELLOW if r.get("relation") == "own" else None)
+        sh.autofilter()
 
     # ── Параметры запуска
     sh = _Sheet(wb, "Параметры", ["Параметр", "Значение"], [34, 60])
