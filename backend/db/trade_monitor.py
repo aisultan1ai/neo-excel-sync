@@ -37,6 +37,7 @@ DEFAULT_SETTINGS: dict = {
         "instrument_changed": True,
         "balance_jump": True,
         "transfer": True,           # переводы между счетами (транзакции TRANSFER)
+        "net_commission": True,     # net commission (комиссия клиента − комиссия LP) по FU и др.
     },
 
     "price_dev_pct": {"default": 20, "FX": 10, "EQ": 20, "BO": 10, "FU": 20, "CFD": 20, "OP": 60},
@@ -50,6 +51,9 @@ DEFAULT_SETTINGS: dict = {
     "balance_min": 10_000,
     "transfer_scope": "all",        # own = только между счетами одного клиента; all = все переводы
     "transfer_min_amount": 0,       # переводы меньше (в валюте перевода) не присылать
+    "net_comm_categories": ["FU"],  # по каким категориям инструментов проверять net commission
+    "net_comm_window_sec": 5,       # окно сопоставления сделки клиента со сделкой LP, секунд
+    "net_comm_no_lp": True,         # сообщать, если сделка LP не найдена (тогда net = commission)
 }
 
 # Проверки прежней версии → новые ключи (чтобы выключенная пользователем проверка не включилась сама)
@@ -239,6 +243,20 @@ def update_state(patch: dict) -> None:
             cur.execute("UPDATE tm_settings SET state = COALESCE(state, '{}'::jsonb) || %s WHERE id = 1",
                         (to_jsonb(patch),))
         conn.commit()
+
+
+def income_roles(account_ids: list[int]) -> dict[int, str]:
+    """Роли счетов (client / provider), заданные вручную в разделе «Доходы»."""
+    if not account_ids:
+        return {}
+    try:
+        with get_db() as conn, conn.cursor() as cur:
+            cur.execute("SELECT account_id, role FROM inc_accounts WHERE role IS NOT NULL AND account_id = ANY(%s)",
+                        (list(account_ids),))
+            return {int(a): r for a, r in cur.fetchall()}
+    except Exception as e:  # noqa: BLE001 — таблицы «Доходов» может не быть
+        log.warning("trade monitor: inc_accounts roles: %s", e)
+        return {}
 
 
 # ── Исключённые счета ────────────────────────────────────────────────────────

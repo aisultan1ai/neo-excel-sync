@@ -90,6 +90,9 @@ class SettingsPatch(BaseModel):
     balance_min: float | None = Field(None, ge=0)
     transfer_scope: str | None = None
     transfer_min_amount: float | None = Field(None, ge=0)
+    net_comm_categories: list[str] | None = None
+    net_comm_window_sec: float | None = Field(None, ge=0, le=3600)
+    net_comm_no_lp: bool | None = None
     use_my_unity: bool | None = None
 
     @field_validator("run_time")
@@ -120,6 +123,16 @@ class SettingsPatch(BaseModel):
     def _scope(cls, v):
         if v is not None and v not in ("traded", "all"):
             raise ValueError("eod_jump_scope: traded или all")
+        return v
+
+    @field_validator("net_comm_categories")
+    @classmethod
+    def _ncats(cls, v):
+        if v is None:
+            return v
+        v = sorted({str(c).strip().upper() for c in v if str(c).strip()})
+        if len(v) > 20 or any(len(c) > 10 for c in v):
+            raise ValueError("net_comm_categories: список категорий инструментов (FU, EQ, …)")
         return v
 
     @field_validator("transfer_scope")

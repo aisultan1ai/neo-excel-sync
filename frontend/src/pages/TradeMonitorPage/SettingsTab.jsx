@@ -13,6 +13,7 @@ const CHECKS = [
   ["commission",         "Отрицательная комиссия",       "Комиссия по сделке меньше нуля."],
   ["instrument_changed", "Параметры инструмента",        "Изменились lotSize, priceUnit, mpi, minOrderSize, валюты, isInverse…"],
   ["balance_jump",       "Баланс счёта",                 "Резкий рост/падение баланса, не объяснённый вводом/выводом средств."],
+  ["net_commission",     "Net commission (FU)",          "Net commission = Commission − комиссия сделки LP. Алерт, если комиссия LP не начислена (net = commission) или net ≤ 0."],
   ["transfer",           "Переводы между счетами",       "Каждый перевод (транзакция TRANSFER): с какого счёта на какой, между своими счетами клиента или нет."],
 ];
 
@@ -39,6 +40,7 @@ const FIELDS = [
   "show_client_names", "send_empty_summary", "max_alerts_in_telegram", "checks", "price_dev_pct",
   "peer_min_trades", "min_trade_amount", "eod_jump_pct", "eod_jump_scope", "amount_tolerance_pct",
   "balance_jump_ratio", "balance_jump_abs", "balance_min", "transfer_scope", "transfer_min_amount",
+  "net_comm_categories", "net_comm_window_sec", "net_comm_no_lp",
 ];
 
 export default function SettingsTab({ settings, categories, onSaved }) {
@@ -191,6 +193,28 @@ export default function SettingsTab({ settings, categories, onSaved }) {
           <NumField label="Изменение в" value={d.balance_jump_ratio} onChange={set("balance_jump_ratio")} suffix="раз" width={90} hint="например 500 тыс → 1,5 млн при 3" />
           <NumField label="или на сумму от" value={d.balance_jump_abs} onChange={set("balance_jump_abs")} width={150} />
           <NumField label="Не смотреть счета меньше" value={d.balance_min} onChange={set("balance_min")} width={150} hint="мелкие счета не шумят" />
+        </Grid>
+
+        <div style={{ ...T.label, margin: "20px 0 8px" }}>Net commission (комиссия клиента − комиссия сделки LP)</div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+          {categories.filter((c) => c !== "default").map((c) => {
+            const on = (d.net_comm_categories || []).includes(c);
+            return (
+              <button key={c} type="button" className="btn" onClick={() => set("net_comm_categories")(
+                on ? d.net_comm_categories.filter((x) => x !== c) : [...(d.net_comm_categories || []), c])}
+                style={{ padding: "4px 12px", fontSize: 12, background: on ? T.blue : "#fff", color: on ? "#fff" : T.ink, border: `1px solid ${on ? T.blue : T.border}` }}>
+                {CAT_LABEL[c] || c}
+              </button>
+            );
+          })}
+        </div>
+        <Grid>
+          <NumField label="Окно поиска сделки LP" value={d.net_comm_window_sec} onChange={set("net_comm_window_sec")} suffix="сек" width={90}
+            hint="сделка LP: тот же инструмент, сторона и объём, ближайшая по времени" />
+          <div className="input-group" style={{ margin: 0 }}>
+            <label className="input-label">Сделка LP не найдена</label>
+            <Toggle checked={!!d.net_comm_no_lp} onChange={set("net_comm_no_lp")} label="сообщать (net = commission)" />
+          </div>
         </Grid>
 
         <div style={{ ...T.label, margin: "20px 0 8px" }}>Переводы между счетами (TRANSFER)</div>

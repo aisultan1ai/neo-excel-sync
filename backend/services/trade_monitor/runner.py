@@ -406,6 +406,32 @@ def _execute(run_id: int, trigger: str, d_from: date, d_to: date, notify: bool, 
     trade_alerts, rows = checks.check_trades(trades, instruments, book, cfg, history)
     alerts += trade_alerts
 
+    # 5б. net commission по FU (и др. категориям): комиссия клиента − комиссия сделки LP
+    if on.get("net_commission", True):
+        cats = {str(c).upper() for c in (cfg.get("net_comm_categories") or [])}
+        in_cats = [t for t in raw if t.get("accountId") is not None and t.get("instrumentId") is not None
+                   and (instruments.get(int(t["instrumentId"])) or {}).get("category") in cats]
+        if in_cats:
+            progress(f"Net commission ({len(in_cats)} сделок)…")
+            acc_ids = sorted({int(t["accountId"]) for t in in_cats})
+            accs = {int(k): v for k, v in unity.get_accounts(base, token, acc_ids).items()}
+            manual = tm_db.income_roles(acc_ids)
+            roles = {a: checks.account_role(accs.get(a), manual.get(a)) for a in acc_ids}
+            net_alerts, net_info = checks.check_net_commission(
+                trades, in_cats, roles, instruments, cfg, {a: checks.account_label(v) for a, v in accs.items()})
+            alerts += net_alerts
+            for r in rows:
+                extra = net_info.get(str(r.get("trade_id")))
+                if extra:
+                    r.update(extra)
+                    if extra.get("net_reason"):
+                        r["flags"] = list(r.get("flags") or []) + ["net_commission"]
+            stats_net = {"net_checked": len(net_info), "net_providers": sum(1 for v in roles.values() if v == "provider")}
+        else:
+            stats_net = {"net_checked": 0}
+    else:
+        stats_net = {}
+
     eod_rows: list[dict] = []
     if trigger != "intraday":
         scope = None if cfg.get("eod_jump_scope") == "all" else traded_ids
@@ -448,6 +474,7 @@ def _execute(run_id: int, trigger: str, d_from: date, d_to: date, notify: bool, 
     }
     if transfers_n is not None:
         stats["transfers"] = transfers_n
+    stats.update(stats_net)
     if eod_errors:
         stats["eod_unavailable"] = eod_errors
         stats["eod_days_ok"] = eod_days_ok

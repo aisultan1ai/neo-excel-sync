@@ -84,8 +84,9 @@ def build_report(trade_rows: list[dict], alerts: list[dict], eod_rows: list[dict
         "EOD пред. дня", "Дата EOD", "Откл. от EOD пред., %", "EOD дня сделки", "Откл. от EOD дня, %",
         "Цена сделок прошлых дней", "Прошлые дни: по дату", "Откл. от прошлых дней, %",
         "Медиана цен других сделок", "Медиана за", "Откл. от медианы, %", "lotSize", "priceUnit",
-        "Не проверялась (мелкая)", "Флаги",
-    ], [11, 20, 16, 11, 22, 14, 9, 8, 13, 13, 15, 11, 13, 13, 11, 12, 13, 12, 13, 12, 12, 13, 10, 12, 9, 16, 12, 40])
+        "Не проверялась (мелкая)", "Комиссия LP", "Net commission", "Сделка LP", "Флаги",
+    ], [11, 20, 16, 11, 22, 14, 9, 8, 13, 13, 15, 11, 13, 13, 11, 12, 13, 12, 13, 12, 12, 13, 10, 12, 9, 16, 12,
+        12, 13, 14, 40])
     for r in sorted(trade_rows, key=lambda x: (x.get("trade_date") or "", str(x.get("transact_time") or ""))):
         acc = r.get("account_id")
         flags = r.get("flags") or []
@@ -100,6 +101,8 @@ def build_report(trade_rows: list[dict], alerts: list[dict], eod_rows: list[dict
             r.get("peer_median"), r.get("peer_scope"), _pct(r.get("dev_peer")),
             r.get("lot_size"), r.get("price_unit"),
             "да" if r.get("small") else "",
+            r.get("lp_commission"), r.get("net_commission"),
+            r.get("lp_trade_id") or ("не найдена" if "net_commission" in r else None),
             ", ".join(KINDS.get(f, f) for f in flags),
         ], _YELLOW if flags else None)
     sh.autofilter()

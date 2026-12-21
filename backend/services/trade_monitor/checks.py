@@ -14,7 +14,7 @@ from __future__ import annotations
 import statistics
 from bisect import bisect_left
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 KINDS = {
     "price_vs_market":    "Цена сделки не совпадает с рынком",
@@ -27,6 +27,7 @@ KINDS = {
     "instrument_changed": "Изменены параметры инструмента",
     "balance_jump":       "Резкое изменение баланса",
     "transfer":           "Перевод между счетами",
+    "net_commission":     "Некорректная net commission",
 }
 
 # параметры инструмента, изменение которых ломает цены/суммы
@@ -572,3 +573,128 @@ def check_transfers(txs: list[dict], accounts: dict[int, dict], assets: dict[int
                                            "relation")},
         })
     return alerts, rows
+
+
+# ── net commission (наша часть комиссии) ─────────────────────────────────────
+#
+# Unity не отдаёт net commission в API — считаем её так же, как Unity и раздел «Доходы»:
+#   net commission = комиссия клиента − комиссия сопоставленной сделки LP (счёт провайдера).
+# Сделка клиента сопоставляется со сделкой на счёте провайдера: тот же инструмент, сторона, объём,
+# ближайшее время в пределах окна. Если комиссия LP = 0, net commission = commission — LP-комиссия
+# не начислена (как в сделках ES, где Commission 4 и Net commission 4).
+
+NET_REASONS = {
+    "lp_zero": "Net commission = Commission (комиссия LP не начислена)",
+    "net_zero": "Net commission ≤ 0 (дохода брокера нет)",
+    "no_lp":   "Не найдена сделка LP — net commission = Commission",
+}
+
+
+def account_role(acc: dict | None, override: str | None = None) -> str:
+    """client | provider. Ручная роль из раздела «Доходы» важнее; иначе REAL / PROVIDER — счёт провайдера."""
+    if override in ("client", "provider"):
+        return override
+    if not acc:
+        return "client"
+    if (acc.get("accountingType") or "").upper() == "REAL" or acc.get("accountRelation") == "PROVIDER":
+        return "provider"
+    return "client"
+
+
+def _ts(v) -> float | None:
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def check_net_commission(client_trades: list[dict], all_trades: list[dict], roles: dict[int, str],
+                         instruments: dict[int, dict], cfg: dict,
+                         names: dict[int, str] | None = None) -> tuple[list[dict], dict[str, dict]]:
+    """Сделки клиентов в категориях net_comm_categories (по умолчанию FU) с некорректной net commission.
+
+    client_trades — сделки, которые проверяем (без исключённых счетов); all_trades — все сделки периода,
+    из них берутся сделки LP (счёт провайдера может быть исключён из проверки — LP-сделки всё равно нужны).
+    Алерт — один на счёт × инструмент × день × причину, со списком сделок.
+    Возвращает (алерты, {trade_id: данные для Excel})."""
+    cats = {str(c).upper() for c in (cfg.get("net_comm_categories") or ["FU"])}
+    window = float(cfg.get("net_comm_window_sec") if cfg.get("net_comm_window_sec") is not None else 5)
+    report_no_lp = cfg.get("net_comm_no_lp", True)
+    names = names or {}
+
+    def cat(t):
+        instr = instruments.get(int(t["instrumentId"])) if t.get("instrumentId") is not None else None
+        return (instr or {}).get("category")
+
+    def key(t):
+        return (t.get("instrumentId"), t.get("side"), round(abs(_f(t.get("amount")) or 0), 8))
+
+    lp_index: dict[tuple, list[dict]] = defaultdict(list)
+    for t in all_trades:
+        if t.get("accountId") is not None and roles.get(int(t["accountId"])) == "provider" and cat(t) in cats:
+            lp_index[key(t)].append(t)
+
+    clients = [t for t in client_trades
+               if t.get("accountId") is not None and roles.get(int(t["accountId"]), "client") == "client"
+               and cat(t) in cats and (_f(t.get("amount")) or 0) != 0]
+    clients.sort(key=lambda t: _ts(t.get("transactTime")) or 0)
+
+    used: set[str] = set()
+    info: dict[str, dict] = {}
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for t in clients:
+        tid = str(t.get("id"))
+        cts = _ts(t.get("transactTime"))
+        best, best_dt = None, None
+        for p in lp_index.get(key(t), []):
+            pid = str(p.get("id"))
+            pts = _ts(p.get("transactTime"))
+            if pid in used or pts is None or cts is None:
+                continue
+            dt = abs(pts - cts)
+            if dt <= window and (best_dt is None or dt < best_dt):
+                best, best_dt = p, dt
+        comm = abs(_f(t.get("commission")) or 0)
+        if best is not None:
+            used.add(str(best.get("id")))
+            lp_comm = abs(_f(best.get("commission")) or 0)
+            net = comm - lp_comm
+            reason = "net_zero" if net <= 1e-9 else "lp_zero" if lp_comm <= 1e-9 else None
+        else:
+            lp_comm, net = None, comm
+            reason = "no_lp" if report_no_lp else None
+        info[tid] = {"lp_trade_id": str(best.get("id")) if best is not None else None,
+                     "lp_commission": lp_comm, "net_commission": net, "net_reason": reason}
+        if reason:
+            groups[(int(t["accountId"]), int(t["instrumentId"]), str(t.get("tradeDate") or "")[:10], reason)].append(
+                {"trade": t, "comm": comm, "lp_comm": lp_comm, "net": net})
+
+    alerts = []
+    for (acc, iid, d, reason), items in sorted(groups.items()):
+        ticker = _instr_label(instruments.get(iid), iid)
+        comm_sum = sum(x["comm"] for x in items)
+        lp_sum = sum(x["lp_comm"] or 0 for x in items)
+        net_sum = sum(x["net"] for x in items)
+        ids = [str(x["trade"].get("id")) for x in items]
+        n = len(items)
+        word = ("сделка" if n % 10 == 1 and n % 100 != 11
+                else "сделки" if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else "сделок")
+        what = f"{n} {word}"
+        if reason == "no_lp":
+            calc = f"commission {fmt_num(comm_sum)}, сделка LP не найдена (окно ±{window:g} с)"
+        else:
+            calc = (f"commission {fmt_num(comm_sum)} − комиссия LP {fmt_num(lp_sum)} = "
+                    f"net commission {fmt_num(net_sum)}")
+        text = (f"Счёт {acc} · {ticker} · {_ddmm(d)}\n{what}: {calc}\n"
+                f"Сделки: {', '.join(ids[:10])}" + (f" и ещё {n - 10}" if n > 10 else ""))
+        alerts.append({
+            "key": f"net_commission:{acc}:{iid}:{d}:{reason}", "kind": "net_commission", "severity": "warning",
+            "title": NET_REASONS[reason], "account_id": acc, "instrument_id": iid, "ticker": ticker,
+            "trade_id": None, "event_date": d or None, "text": text,
+            "details": {"reason": reason, "trades": ids, "commission": comm_sum, "lp_commission": lp_sum,
+                        "net_commission": net_sum, "account_name": names.get(acc),
+                        "lp_trades": [str(info[i]["lp_trade_id"]) for i in ids if info[i]["lp_trade_id"]]},
+        })
+    return alerts, info
