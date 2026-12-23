@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
-import axios from "axios";
 import { toast } from "react-toastify";
-import { Gauge, ListChecks, Loader2, Lock, Pause, Play, RefreshCw, Settings } from "lucide-react";
+import { Gauge, ListChecks, Loader2, Pause, Play, RefreshCw, Settings } from "lucide-react";
 import PageHeader from "../../components/PageHeader";
 import useConfirm from "../../components/useConfirm";
 import { S, T, errText } from "../TradeMonitorPage/helpers";
@@ -13,7 +12,6 @@ import SettingsTab from "./SettingsTab";
 const TABS = [["margin", "Маржа", Gauge], ["assets", "Разрешённые активы", ListChecks], ["settings", "Настройки", Settings]];
 
 export default function RiskPage() {
-  const [auth, setAuth] = useState({ loading: true, ok: false });
   const [tab, setTab] = useState("margin");
   const [ov, setOv] = useState(null);
   const [busy, setBusy] = useState("");
@@ -23,31 +21,10 @@ export default function RiskPage() {
     .catch((e) => { if (!quiet) toast.error(errText(e, "Не удалось загрузить данные о марже")); }), []);
 
   useEffect(() => {
-    axios.get("/api/v1/profile")
-      .then(({ data }) => {
-        const ok = data.is_admin === true || data.department === "Back Office";
-        setAuth({ loading: false, ok });
-        if (ok) load();
-      })
-      .catch(() => setAuth({ loading: false, ok: false }));
-  }, [load]);
-
-  useEffect(() => {
-    if (!auth.ok) return undefined;
+    load();
     const id = setInterval(() => load(true), 60_000);
     return () => clearInterval(id);
-  }, [auth.ok, load]);
-
-  if (auth.loading) return <div style={{ padding: 40, textAlign: "center" }}>Загрузка...</div>;
-  if (!auth.ok) {
-    return (
-      <div style={{ height: "80vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", color: T.muted }}>
-        <Lock size={40} color="#ef4444" />
-        <h2 style={{ color: T.ink, margin: "16px 0 8px" }}>Доступ ограничен</h2>
-        <p>Раздел <b>«Риск и маржа»</b> доступен департаменту Back Office и администраторам.</p>
-      </div>
-    );
-  }
+  }, [load]);
 
   const s = ov?.settings;
   const onRefresh = async () => {

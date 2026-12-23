@@ -5,12 +5,20 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
-from db import hrp as hrp_db
-from routers.trade_monitor import require_access
+from core.deps import get_current_user
+from db import hrp as hrp_db, users as users_db
 from services import hiddenroad, hrp_monitor, telegram
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/hrp")
+
+
+def require_user(current_user: str = Depends(get_current_user)):
+    """Раздел, включая настройки, открыт всем департаментам."""
+    user = users_db.get_user_by_username(current_user)
+    if not user:
+        raise HTTPException(401, "Пользователь не найден")
+    return user
 
 
 def _with_level(m: dict | None, cfg: dict) -> dict | None:
@@ -29,7 +37,7 @@ def _public(s: dict) -> dict:
 
 
 @router.get("/overview")
-def overview(user=Depends(require_access)):
+def overview(user=Depends(require_user)):
     s, st = hrp_db.get_settings(), hrp_db.get_state()
     m = _with_level(hrp_db.latest_margin(), s)
     if m:
@@ -41,18 +49,18 @@ def overview(user=Depends(require_access)):
 
 
 @router.get("/history")
-def history(hours: int = Query(24, ge=1, le=24 * 365), user=Depends(require_access)):
+def history(hours: int = Query(24, ge=1, le=24 * 365), user=Depends(require_user)):
     s = hrp_db.get_settings()
     return [_with_level(m, s) for m in hrp_db.margin_history(hours)]
 
 
 @router.get("/permitted")
-def permitted(user=Depends(require_access)):
+def permitted(user=Depends(require_user)):
     return hrp_db.get_permitted() or {"assets": [], "fetched_at": None}
 
 
 @router.post("/refresh")
-def refresh(user=Depends(require_access)):
+def refresh(user=Depends(require_user)):
     """Запросить маржу и список активов сейчас. Алерты отправляет только плановый опрос."""
     try:
         hrp_monitor.poll()
@@ -80,7 +88,7 @@ class SettingsPatch(BaseModel):
 
 
 @router.put("/settings")
-def save_settings(req: SettingsPatch, user=Depends(require_access)):
+def save_settings(req: SettingsPatch, user=Depends(require_user)):
     patch = req.model_dump(exclude_none=True)
     merged = {**hrp_db.get_settings(), **patch}
     if merged["warn_pct"] >= merged["crit_pct"]:
@@ -93,7 +101,7 @@ class EnabledIn(BaseModel):
 
 
 @router.post("/enabled")
-def set_enabled(req: EnabledIn, user=Depends(require_access)):
+def set_enabled(req: EnabledIn, user=Depends(require_user)):
     if req.enabled:
         s = hrp_db.get_settings()
         if not telegram.is_configured():
@@ -117,7 +125,7 @@ class TestIn(BaseModel):
 
 
 @router.post("/test-telegram")
-def test_telegram(req: TestIn, user=Depends(require_access)):
+def test_telegram(req: TestIn, user=Depends(require_user)):
     chat = (req.chat_id or "").strip() or hrp_monitor.chat_id(hrp_db.get_settings())
     try:
         telegram.send_message(chat, "✅ <b>Риск и маржа (Hidden Road)</b>: тестовое сообщение\n"

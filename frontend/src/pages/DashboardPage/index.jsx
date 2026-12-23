@@ -79,10 +79,10 @@ export default function DashboardPage() {
       load("podft", fetchPodftToday);
       load("problems", fetchProblems);
       load("exports", fetchExports);
+      load("margin", fetchMargin);
       if (canMonitor) {
         load("alerts", fetchAlerts);
         load("monitor", fetchMonitor);
-        load("margin", fetchMargin);
       }
     };
     refresh();
@@ -128,7 +128,7 @@ export default function DashboardPage() {
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))", gap: 16, marginBottom: 20 }}>
         {me.canMonitor && <Tile icon={AlertTriangle} label="Новые аномалии" state={data.alerts} view={alertsView} to="/trade-monitor" />}
-        {me.canMonitor && <Tile icon={Gauge} label="Маржа Hidden Road" state={data.margin} view={marginView} to="/risk" />}
+        <Tile icon={Gauge} label="Маржа Hidden Road" state={data.margin} view={marginView} to="/risk" />
         <Tile icon={CheckCircle} label="ПОД/ФТ сделки сегодня" state={data.podft} onClick={openPodft}
           view={(p) => ({ value: fmtNum(p.count, 0), sub: "открыть список", tone: p.count ? "ok" : "idle" })} />
         {me.canMonitor && <Tile icon={ShieldAlert} label="Последняя проверка бота" state={data.monitor} view={botView} to="/trade-monitor" />}
