@@ -14,6 +14,7 @@ from core.limiter import limiter
 from db.migrations import init_all
 from db import users as users_db
 from excel_reconcile_single import register_excel_reconcile
+from services import trade_export as trade_export_service
 from utils.cache import cleanup_cache, cleanup_unity_exchange_cache
 
 from routers import (
@@ -33,6 +34,8 @@ from routers import (
     income,
     crypto_tx,
     trade_monitor,
+    hrp,
+    trade_export,
 )
 from routers import balance_history
 
@@ -80,6 +83,8 @@ app.include_router(investor_reports.router)
 app.include_router(income.router)
 app.include_router(crypto_tx.router)
 app.include_router(trade_monitor.router)
+app.include_router(hrp.router)
+app.include_router(trade_export.router)
 
 _scheduler = BackgroundScheduler(timezone="UTC")
 
@@ -91,6 +96,10 @@ def startup_event():
     _scheduler.add_job(cleanup_unity_exchange_cache, "interval", minutes=15, id="unity_cache_cleanup")
     _scheduler.start()
     log.info("Database initialized.")
+    try:
+        trade_export_service.recover()
+    except Exception as e:
+        log.error("trade export recover: %s", e, exc_info=True)
 
     try:
         init_user = os.getenv("INIT_ADMIN_USERNAME")

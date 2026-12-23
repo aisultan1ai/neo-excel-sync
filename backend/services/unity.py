@@ -88,6 +88,20 @@ def _retry_after_s(resp: requests.Response) -> float:
         return 1.0
 
 
+_day_usage: dict = {}       # токен → (израсходовано, лимит) за сутки, по заголовкам последнего ответа
+
+
+def _note_limits(auth_token: str, resp: requests.Response) -> None:
+    try:
+        _day_usage[auth_token] = (int(resp.headers["x-limit-day-used"]), int(resp.headers["x-limit-day"]))
+    except (KeyError, ValueError):
+        pass
+
+
+def day_usage(auth_token: str) -> tuple[int, int] | None:
+    return _day_usage.get(auth_token)
+
+
 def _raise_with_body(resp: requests.Response, endpoint: str) -> None:
     """Как raise_for_status, но с текстом ответа Unity (там объяснение причины, например для 412).
     URL с параметрами в сообщение не включаем — только эндпоинт."""
@@ -111,6 +125,7 @@ def _get(base_url: str, auth_token: str, endpoint: str, params) -> dict:
     with _lock:
         for attempt in range(_MAX_RETRIES + 1):
             resp = requests.get(url, headers=headers, params=params, timeout=60)
+            _note_limits(auth_token, resp)
             if resp.status_code != 429:
                 _raise_with_body(resp, endpoint)
                 return resp.json()
@@ -181,6 +196,33 @@ def get_trades(
             if not page or (total is not None and offset >= total):
                 break
     return items
+
+
+def get_trades_page(
+    base_url: str, auth_token: str, account_ids: list, from_date: str, to_date: str,
+    offset: int, trade_type: str = "DIRECT", page_size: int = 500,
+) -> tuple[list, int]:
+    """Одна страница сделок по счетам: (сделки, всего за период)."""
+    data = _get(base_url, auth_token, "/api/v1/trades", {
+        "accountId": _csv(account_ids), "tradeType": trade_type,
+        "fromTradeDate": from_date, "toTradeDate": to_date,
+        "dir": "ASC", "offset": offset, "limit": page_size,
+    }) or {}
+    page = data.get("items") or []
+    return page, int(data.get("total") or len(page))
+
+
+def get_transactions_page(
+    base_url: str, auth_token: str, account_ids: list, from_date: str, to_date: str,
+    offset: int, transaction_types: tuple[str, ...], page_size: int = 500,
+) -> tuple[list, int]:
+    """Одна страница транзакций по счетам: (транзакции, всего за период)."""
+    data = _get(base_url, auth_token, "/api/v1/transactions", {
+        "accountId": _csv(account_ids), "transactionType": _csv(transaction_types),
+        "from": from_date, "to": to_date, "dir": "ASC", "offset": offset, "limit": page_size,
+    }) or {}
+    page = data.get("items") or []
+    return page, int(data.get("total") or len(page))
 
 
 def get_instrument_details(base_url: str, auth_token: str, instrument_ids: list, chunk: int = 100) -> dict:

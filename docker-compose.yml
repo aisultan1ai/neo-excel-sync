@@ -57,6 +57,9 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       UNITY_BASE_URL: ${UNITY_BASE_URL:-}
       UNITY_AUTH_TOKEN: ${UNITY_AUTH_TOKEN:-}
+      HRP_CLIENT_ID: ${HRP_CLIENT_ID:-}
+      HRP_CLIENT_SECRET: ${HRP_CLIENT_SECRET:-}
+      HRP_BASE_URL: ${HRP_BASE_URL:-https://api.hiddenroad.com}
     volumes:
       - ./backend/data:/app/data
       - ./backend/uploads:/app/uploads
@@ -98,6 +101,9 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       UNITY_BASE_URL: ${UNITY_BASE_URL:-}
       UNITY_AUTH_TOKEN: ${UNITY_AUTH_TOKEN:-}
+      HRP_CLIENT_ID: ${HRP_CLIENT_ID:-}
+      HRP_CLIENT_SECRET: ${HRP_CLIENT_SECRET:-}
+      HRP_BASE_URL: ${HRP_BASE_URL:-https://api.hiddenroad.com}
     volumes:
       - ./backend/data:/app/data
     healthcheck:

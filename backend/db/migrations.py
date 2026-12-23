@@ -391,6 +391,8 @@ def init_all():
     init_income_tables()
     init_crypto_tx_tables()
     init_trade_monitor_tables()
+    init_hrp_tables()
+    init_trade_export_tables()
 
 
 def init_crypto_tx_tables():
@@ -408,6 +410,22 @@ def init_income_tables():
         income_db.fail_stale_runs()
     except Exception as e:
         log.error("init_income_tables error: %s", e, exc_info=True)
+
+
+def init_hrp_tables():
+    from db import hrp as hrp_db
+    try:
+        hrp_db.init_tables()
+    except Exception as e:
+        log.error("init_hrp_tables error: %s", e, exc_info=True)
+
+
+def init_trade_export_tables():
+    from db import trade_export as te_db
+    try:
+        te_db.init_tables()
+    except Exception as e:
+        log.error("init_trade_export_tables error: %s", e, exc_info=True)
 
 
 def init_trade_monitor_tables():

@@ -28,6 +28,8 @@ import {
   Coins,
   Bitcoin,
   ShieldAlert,
+  FileDown,
+  Gauge,
 } from "lucide-react";
 import { ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
@@ -50,6 +52,8 @@ import InvestorReportsPage from "./pages/InvestorReportsPage";
 import IncomePage from "./pages/IncomePage";
 import CryptoTxPage from "./pages/CryptoTxPage";
 import TradeMonitorPage from "./pages/TradeMonitorPage";
+import RiskPage from "./pages/RiskPage";
+import TradeExportPage from "./pages/TradeExportPage";
 
 
 // Подсветка
@@ -100,12 +104,14 @@ const AppLayout = ({ isAdmin, canIncome }) => {
           <NavButton to="/splits" icon={Layers} label="Сплиты" />
           <NavButton to="/unity-exchange" icon={FileDiff} label="Unity ↔ Биржа" />
           <NavButton to="/positions" icon={Scale} label="Сверка позиций" />
+          <NavButton to="/trade-export" icon={FileDown} label="Выгрузка сделок" />
           <NavButton to="/funding-fee" icon={TrendingUp} label="Funding Fee" />
           <NavButton to="/balances" icon={BarChart3} label="Остатки" />
           <NavButton to="/convert-template" icon={ArrowRightLeft} label="Конверт Шаблон" />
           <NavButton to="/investor-reports" icon={FileText} label="Отчёты инвесторов" />
           <NavButton to="/crypto-tx" icon={Bitcoin} label="Крипто-транзакции" />
           <NavButton to="/trade-monitor" icon={ShieldAlert} label="Бот мониторинга сделок" />
+          <NavButton to="/risk" icon={Gauge} label="Риск и маржа" />
           {canIncome && <NavButton to="/income" icon={Coins} label="Доходы" />}
           {isAdmin && <NavButton to="/backlog" icon={ClipboardList} label="BackLog" />}
 
@@ -216,6 +222,8 @@ function App() {
             {canIncome && <Route path="/income" element={<IncomePage />} />}
             <Route path="/crypto-tx" element={<CryptoTxPage />} />
             <Route path="/trade-monitor" element={<TradeMonitorPage />} />
+            <Route path="/risk" element={<RiskPage />} />
+            <Route path="/trade-export" element={<TradeExportPage />} />
             <Route path="/profile" element={<ProfilePage onLogout={handleLogout} />} />
             <Route path="/settings" element={<SettingsPage />} />
             {isAdmin && <Route path="/backlog" element={<BackLogPage />} />}

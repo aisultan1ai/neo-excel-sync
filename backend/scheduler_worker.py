@@ -4,6 +4,7 @@ from pathlib import Path
 from apscheduler.schedulers.blocking import BlockingScheduler
 
 from db.migrations import init_all
+from services.hrp_monitor import tick as hrp_monitor_tick
 from services.trade_monitor.runner import tick as trade_monitor_tick
 
 logging.basicConfig(
@@ -26,8 +27,11 @@ scheduler.add_job(_heartbeat, "interval", minutes=1, id="heartbeat")
 # Проверка может идти дольше минуты — повторные тики в это время просто пропускаются.
 scheduler.add_job(trade_monitor_tick, "interval", minutes=1, id="trade_monitor",
                   max_instances=1, coalesce=True, misfire_grace_time=120)
+# Маржа Hidden Road: частота опроса и пороги берутся из настроек раздела «Риск и маржа».
+scheduler.add_job(hrp_monitor_tick, "interval", minutes=1, id="hrp_monitor",
+                  max_instances=1, coalesce=True, misfire_grace_time=60)
 
 _HEARTBEAT.touch()
-log.info("Scheduler worker started: trade monitor tick every minute "
+log.info("Scheduler worker started: trade monitor and margin monitor tick every minute "
          "(автоматические кешауты Funding Fee отключены).")
 scheduler.start()
