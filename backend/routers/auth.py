@@ -99,6 +99,8 @@ def health_check():
     try:
         conn = get_db_connection()
         if conn is not None:
+            with conn.cursor() as cur:   # соединение из пула могло умереть — проверяем запросом
+                cur.execute("SELECT 1")
             db_status = "Connected"
     except Exception:
         log.warning("DB healthcheck failed", exc_info=True)

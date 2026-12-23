@@ -65,7 +65,7 @@ const PodftModal = ({ podft, podftTrades, podftLoading, podftUpdatedAt, onClose,
             )}
             <button type="button" onClick={() => onRefresh(podft?.date || getLocalYMD())} style={{ ...subtleBtn, opacity: podftLoading ? 0.7 : 1 }} disabled={podftLoading}>
               {podftLoading ? <Loader2 size={16} className="spin-anim" /> : <RefreshCw size={16} />}
-              <span style={{ fontSize: 12, fontWeight: 600 }}>{podftLoading ? "..." : "Refresh"}</span>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>{podftLoading ? "..." : "Обновить"}</span>
             </button>
             <button type="button" onClick={onClose} style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", alignItems: "center" }}>
               <X size={20} color="#334155" />

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import axios from "axios";
 import { toast } from "react-toastify";
 import { Loader2, Lock, Pause, Play, ShieldAlert } from "lucide-react";
@@ -14,7 +15,8 @@ import SettingsTab from "./SettingsTab";
 
 export default function TradeMonitorPage() {
   const [auth, setAuth] = useState({ loading: true, ok: false, dept: "" });
-  const [tab, setTab] = useState("alerts");
+  const [params] = useSearchParams();              // с главной: ?tab=check&day=yesterday
+  const [tab, setTab] = useState(params.get("tab") === "check" ? "check" : "alerts");
   const [ov, setOv] = useState(null);
   const [counts, setCounts] = useState({});
   const [toggling, setToggling] = useState(false);
@@ -123,7 +125,7 @@ export default function TradeMonitorPage() {
         <AlertsTab kinds={ov?.kinds} onCountsChange={onCountsChange} active={tab === "alerts"} />
       </div>
       <div style={{ display: tab === "check" ? undefined : "none" }}>
-        <CheckTab kinds={ov?.kinds} active={tab === "check"} telegramReady={!!(s?.bot_token_configured && s?.chat_id)} />
+        <CheckTab kinds={ov?.kinds} active={tab === "check"} yesterday={params.get("day") === "yesterday"} telegramReady={!!(s?.bot_token_configured && s?.chat_id)} />
       </div>
       <div style={{ display: tab === "excluded" ? undefined : "none" }}>
         <ExcludedTab active={tab === "excluded"} />

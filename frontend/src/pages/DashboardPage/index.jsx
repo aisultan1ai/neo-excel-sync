@@ -1,227 +1,184 @@
-import React, { useState, useEffect, useCallback } from "react";
-import { Users, FileDiff, Plus, Server, Database, AlertTriangle, RefreshCw, CheckCircle } from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { toast } from "react-toastify";
+import { AlertTriangle, CheckCircle, Edit2, FileDiff, FileDown, Gauge, Plus, Scale, Search, ShieldAlert, Trash2 } from "lucide-react";
 import PageHeader from "../../components/PageHeader";
+import useConfirm from "../../components/useConfirm";
+import { LEVEL, pct, usd } from "../RiskPage/helpers";
+import { RUN_STATUS, S, T, errText, fmtDate, fmtNum, fmtTs } from "../TradeMonitorPage/helpers";
+import {
+  checkSystemHealth, deleteProblemApi, fetchAlerts, fetchExports, fetchMargin, fetchMonitor, fetchPodftToday,
+  fetchPodftTrades, fetchProblems, fetchProfile, saveProblemApi,
+} from "./api";
+import { AlertsBlock, Block, ExportsBlock, Note, Tile } from "./blocks";
 import { getLocalYMD } from "./helpers";
-import { checkSystemHealth, fetchProblems, fetchPodftToday, fetchPodftTrades, fetchDashboard, saveProblemApi, deleteProblemApi } from "./api";
 import PodftModal from "./PodftModal";
 import ProblemModal from "./ProblemModal";
 
-const DashboardPage = () => {
-  const [stats, setStats] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [username, setUsername] = useState("User");
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [health, setHealth] = useState({ api: "Checking...", db: "Checking..." });
-  const [problems, setProblems] = useState([]);
-  const [problemsLoading, setProblemsLoading] = useState(true);
-  const [problemsUpdatedAt, setProblemsUpdatedAt] = useState(null);
-  const [problemModalOpen, setProblemModalOpen] = useState(false);
-  const [problemModalMode, setProblemModalMode] = useState("view");
-  const [selectedProblem, setSelectedProblem] = useState(null);
-  const [podft, setPodft] = useState({ count: 0, date: null });
-  const [podftModalOpen, setPodftModalOpen] = useState(false);
+const REFRESH_MS = 60_000;
+
+const healthView = (h) => !h ? { ok: true, text: "Проверяю…" }
+  : h.api !== "Online" ? { ok: false, text: "Сервер недоступен" }
+  : h.db !== "Connected" ? { ok: false, text: "Нет связи с базой данных" }
+  : { ok: true, text: "Система работает" };
+
+const alertsView = (a) => ({
+  value: fmtNum(a.total, 0),
+  tone: a.critical ? "bad" : a.total ? "warn" : "ok",
+  sub: a.critical ? `критичных: ${fmtNum(a.critical, 0)}` : a.total ? "критичных нет" : "новых нет",
+});
+
+const marginView = ({ settings, margin: m, fails }) => {
+  if (!m) return settings.configured ? { value: "Нет данных", sub: "нажмите «Обновить» в разделе" } : { value: "Не подключено", sub: "нет ключей Hidden Road" };
+  const tone = { ok: "ok", warn: "warn", crit: "bad", deficit: "bad" }[m.level];
+  const left = m.excess < 0 ? `не хватает ${usd(-m.excess)}` : `запас ${usd(m.excess)}`;
+  const old = !settings.enabled || fails > 0 || m.stale;
+  return {
+    value: pct(m.utilization), tone: old && tone === "ok" ? "idle" : tone,
+    sub: `${m.level === "ok" ? "" : `${LEVEL[m.level].label}: `}${left}${old ? ` · на ${fmtTs(m.taken_at)}` : ""}`,
+  };
+};
+
+const botView = ({ settings, last_daily: daily, last_run: last }) => {
+  const run = daily || last;
+  const when = run ? `${fmtTs(run.started_at)} · сделки за ${fmtDate(run.date_from)}${run.date_to !== run.date_from ? `–${fmtDate(run.date_to)}` : ""}` : "проверок ещё не было";
+  if (!settings.enabled) return { value: "Остановлен", tone: "warn", sub: run ? `последняя: ${when}` : when };
+  if (!run) return { value: "Ждёт запуска", sub: `ежедневно в ${settings.run_time}` };
+  return { value: RUN_STATUS[run.status]?.label || run.status, tone: { ok: "ok", error: "bad" }[run.status], sub: when };
+};
+
+const QUICK = [
+  ["/sverka", FileDiff, "Новая сверка"],
+  ["/trade-export", FileDown, "Выгрузить сделки"],
+  ["/positions", Scale, "Сверить позиции"],
+  ["/trade-monitor?tab=check&day=yesterday", Search, "Проверить сделки за вчера", true],
+];
+
+export default function DashboardPage() {
+  const [me, setMe] = useState(null);
+  const [health, setHealth] = useState(null);
+  const [data, setData] = useState({});           // по блокам: undefined — грузится, null — ошибка
+  const [problem, setProblem] = useState(null);   // { mode, item }
+  const [podftOpen, setPodftOpen] = useState(false);
   const [podftTrades, setPodftTrades] = useState([]);
   const [podftLoading, setPodftLoading] = useState(false);
   const [podftUpdatedAt, setPodftUpdatedAt] = useState(null);
+  const { confirm, ConfirmDialog } = useConfirm();
 
-  const loadHealth = useCallback(async () => {
-    setHealth(await checkSystemHealth());
-  }, []);
+  const load = useCallback((key, fetcher) => fetcher()
+    .then((v) => setData((p) => ({ ...p, [key]: v })))
+    .catch(() => setData((p) => ({ ...p, [key]: p[key] ?? null }))), []);
 
-  const loadProblems = useCallback(async () => {
-    try {
-      setProblemsLoading(true);
-      setProblems(await fetchProblems());
-      setProblemsUpdatedAt(new Date());
-    } catch { setProblems([]); }
-    finally { setProblemsLoading(false); }
-  }, []);
+  useEffect(() => { fetchProfile().then(setMe).catch(() => setMe({ username: "", isAdmin: false, canMonitor: false })); }, []);
+
+  const canMonitor = me?.canMonitor;
+  useEffect(() => {
+    if (canMonitor === undefined) return undefined;
+    const refresh = () => {
+      checkSystemHealth().then(setHealth);
+      load("podft", fetchPodftToday);
+      load("problems", fetchProblems);
+      load("exports", fetchExports);
+      if (canMonitor) {
+        load("alerts", fetchAlerts);
+        load("monitor", fetchMonitor);
+        load("margin", fetchMargin);
+      }
+    };
+    refresh();
+    const id = setInterval(refresh, REFRESH_MS);
+    return () => clearInterval(id);
+  }, [canMonitor, load]);
 
   const loadPodftTrades = useCallback(async (dateStr) => {
-    const day = dateStr || podft.date || getLocalYMD();
+    setPodftLoading(true);
+    try { setPodftTrades(await fetchPodftTrades(dateStr || getLocalYMD())); }
+    catch { setPodftTrades([]); }
+    finally { setPodftUpdatedAt(new Date()); setPodftLoading(false); }
+  }, []);
+  const openPodft = () => { setPodftOpen(true); loadPodftTrades(data.podft?.date); };
+
+  const handleProblemSaved = async (action, item) => {
+    if (!me?.isAdmin) return;
+    if (action === "delete") {
+      setProblem(null);     // карточка проблемы перекрыла бы окно подтверждения
+      if (!await confirm({ title: "Удалить проблему?", subtitle: item.title, confirmText: "Удалить", danger: true })) return;
+    }
     try {
-      setPodftLoading(true);
-      setPodftTrades(await fetchPodftTrades(day));
-      setPodftUpdatedAt(new Date());
-    } catch {
-      setPodftTrades([]);
-      setPodftUpdatedAt(new Date());
-    } finally { setPodftLoading(false); }
-  }, [podft.date]);
-
-  const loadDashboard = useCallback(async () => {
-    try {
-      const { stats: s, username: u, isAdmin: a } = await fetchDashboard();
-      setUsername(u);
-      setIsAdmin(a);
-      setStats(s);
-      await Promise.all([loadProblems(), fetchPodftToday().then(setPodft).catch(() => {})]);
-    } catch (err) { console.error(err); }
-    finally { setLoading(false); }
-  }, [loadProblems]);
-
-  useEffect(() => {
-    loadDashboard();
-    loadHealth();
-    const interval = setInterval(loadHealth, 30000);
-    return () => clearInterval(interval);
-  }, [loadDashboard, loadHealth]);
-
-  const getStatusColor = (status) => {
-    if (status === "Online" || status === "Connected") return "#4ade80";
-    if (status === "Checking...") return "#94a3b8";
-    return "#ef4444";
+      if (action === "delete") await deleteProblemApi(item.id);
+      else await saveProblemApi(action, item.id, item.title, item.description);
+      setProblem(null);
+      await load("problems", fetchProblems);
+    } catch (e) { toast.error(errText(e, "Не удалось сохранить изменения")); }
   };
 
-  const openViewProblem = (p) => { setSelectedProblem(p); setProblemModalMode("view"); setProblemModalOpen(true); };
-  const openCreateProblem = () => { setSelectedProblem(null); setProblemModalMode("create"); setProblemModalOpen(true); };
-  const openEditProblem = (p) => { setSelectedProblem(p); setProblemModalMode("edit"); setProblemModalOpen(true); };
-  const closeProblemModal = () => { setProblemModalOpen(false); setSelectedProblem(null); };
+  if (!me) return <div style={{ padding: 40 }}>Загрузка…</div>;
 
-  const handleProblemSaved = async (action, data) => {
-    if (!isAdmin) return;
-    try {
-      if (action === "delete") {
-        if (!window.confirm("Удалить эту проблему?")) return;
-        await deleteProblemApi(data.id);
-      } else {
-        await saveProblemApi(action, data.id, data.title, data.description);
-      }
-      await loadProblems();
-      closeProblemModal();
-    } catch (err) { console.error(err); }
-  };
-
-  const openPodftModal = async () => {
-    setPodftModalOpen(true);
-    await loadPodftTrades(podft.date || getLocalYMD());
-  };
-
-  const formatDate = (iso) => { if (!iso) return ""; const d = new Date(iso); if (Number.isNaN(d.getTime())) return ""; return d.toLocaleDateString(); };
-  const formatTime = (d) => { if (!d) return ""; try { return new Date(d).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); } catch { return ""; } };
-
-  const LIST_HEIGHT = 340;
-  const HEADER_HEIGHT = 64;
-  const sectionHeader = { padding: "16px 20px", borderBottom: "1px solid #e2e8f0", display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "center", height: HEADER_HEIGHT, gap: "12px" };
-  const headerLeft = { display: "flex", alignItems: "center", gap: "10px", minWidth: 0 };
-  const headerRight = { display: "flex", alignItems: "center", gap: "10px", justifyContent: "flex-end", whiteSpace: "nowrap", flexWrap: "nowrap" };
-  const headerTitle = { margin: 0, display: "flex", alignItems: "center", gap: "10px", minWidth: 0, color: "#0f172a", fontSize: "16px", fontWeight: 700, lineHeight: 1.2 };
-  const rowBase = { padding: "15px 20px", borderBottom: "1px solid #f1f5f9", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", transition: "background 0.15s ease" };
-  const subtleActionBtn = { background: "white", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "8px 10px", cursor: "pointer", display: "flex", alignItems: "center", gap: "8px", color: "#334155" };
-  const badgeCount = { marginLeft: 8, fontSize: 12, fontWeight: 600, padding: "3px 8px", borderRadius: 999, background: "#f1f5f9", border: "1px solid #e2e8f0", color: "#475569", whiteSpace: "nowrap" };
-
-  if (loading) return <div style={{ padding: 40 }}>Загрузка аналитики...</div>;
+  const hv = healthView(health);
+  const problems = data.problems;
 
   return (
-    <div style={{ width: "100%", paddingRight: "20px" }}>
-      <PageHeader
-        title={`Добро пожаловать, ${username}!`}
-        subtitle="Вот обзор системы на сегодня."
+    <div style={{ fontFamily: "var(--font-sans)" }}>
+      <PageHeader title={me.username ? `Добро пожаловать, ${me.username}!` : "Добро пожаловать!"} subtitle="Что требует внимания сегодня"
         actions={
-            <div style={{ display: "flex", gap: "10px", alignItems: "center", background: health.api === "Online" ? "#ecfdf5" : "#fef2f2", padding: "8px 15px", borderRadius: "20px", border: `1px solid ${health.api === "Online" ? "#a7f3d0" : "#fecaca"}` }}>
-              <div style={{ width: "8px", height: "8px", background: health.api === "Online" ? "#10b981" : "#ef4444", borderRadius: "50%", boxShadow: `0 0 5px ${health.api === "Online" ? "#10b981" : "#ef4444"}` }} />
-              <span style={{ fontSize: "13px", color: health.api === "Online" ? "#065f46" : "#991b1b", fontWeight: 600 }}>
-                {health.api === "Online" ? "System Stable" : "System Issues"}
-              </span>
-            </div>
-        }
-      />
+          <span role="status" style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "8px 14px", borderRadius: 999, fontSize: 13, fontWeight: 600, background: hv.ok ? "#ecfdf5" : "#fef2f2", color: hv.ok ? "#065f46" : "#991b1b", border: `1px solid ${hv.ok ? "#a7f3d0" : "#fecaca"}` }}>
+            <span style={{ width: 8, height: 8, borderRadius: "50%", background: !health ? "#94a3b8" : hv.ok ? "#10b981" : "#ef4444" }} />{hv.text}
+          </span>
+        } />
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "20px", marginBottom: "30px" }}>
-        <div className="card" style={{ padding: "25px", display: "flex", alignItems: "center", gap: "20px", borderLeft: "4px solid #8b5cf6" }}>
-          <div style={{ background: "#f5f3ff", padding: "15px", borderRadius: "12px" }}><Users size={30} color="#8b5cf6" /></div>
-          <div><div style={{ fontSize: "32px", fontWeight: 800, color: "#1e293b" }}>{stats?.users || 0}</div><div style={{ color: "#64748b", fontSize: "14px" }}>Пользователей</div></div>
-        </div>
-        <div className="card" role="button" tabIndex={0} onClick={openPodftModal} onKeyDown={(e) => e.key === "Enter" && openPodftModal()} style={{ padding: "25px", display: "flex", alignItems: "center", gap: "20px", borderLeft: "4px solid #10b981", cursor: "pointer", userSelect: "none" }} title="Открыть список ПОД/ФТ сделок за сегодня">
-          <div style={{ background: "#ecfdf5", padding: "15px", borderRadius: "12px" }}><CheckCircle size={30} color="#10b981" /></div>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: "32px", fontWeight: 800, color: "#1e293b" }}>{podft?.count || 0}</div>
-            <div style={{ color: "#64748b", fontSize: "14px" }}>ПОД/ФТ сделки (сегодня)</div>
-            <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 2 }}>Нажми чтобы открыть список</div>
-          </div>
-          <div style={{ marginLeft: "auto", color: "#94a3b8", fontSize: 12, whiteSpace: "nowrap" }}>{podft?.date ? podft.date : getLocalYMD()}</div>
-        </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))", gap: 16, marginBottom: 20 }}>
+        {me.canMonitor && <Tile icon={AlertTriangle} label="Новые аномалии" state={data.alerts} view={alertsView} to="/trade-monitor" />}
+        {me.canMonitor && <Tile icon={Gauge} label="Маржа Hidden Road" state={data.margin} view={marginView} to="/risk" />}
+        <Tile icon={CheckCircle} label="ПОД/ФТ сделки сегодня" state={data.podft} onClick={openPodft}
+          view={(p) => ({ value: fmtNum(p.count, 0), sub: "открыть список", tone: p.count ? "ok" : "idle" })} />
+        {me.canMonitor && <Tile icon={ShieldAlert} label="Последняя проверка бота" state={data.monitor} view={botView} to="/trade-monitor" />}
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: "30px" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "20px", alignItems: "stretch" }}>
-          <div className="card" style={{ padding: 0, overflow: "hidden" }}>
-            <div style={sectionHeader}>
-              <div style={headerLeft}>
-                <h3 style={headerTitle}>
-                  <AlertTriangle size={20} color="#64748b" /> Active Problems
-                  <span style={badgeCount} title="Количество активных проблем">{problemsLoading ? "..." : problems.length}</span>
-                </h3>
-              </div>
-              <div style={headerRight}>
-                {problemsUpdatedAt && <span style={{ fontSize: 12, color: "#94a3b8", whiteSpace: "nowrap" }}>обновлено {formatTime(problemsUpdatedAt)}</span>}
-                <button type="button" onClick={loadProblems} title="Обновить список" style={{ ...subtleActionBtn, opacity: problemsLoading ? 0.7 : 1 }} disabled={problemsLoading}>
-                  <RefreshCw size={16} /><span style={{ fontSize: 12, fontWeight: 600 }}>{problemsLoading ? "..." : "Refresh"}</span>
-                </button>
-                {isAdmin && (
-                  <button onClick={openCreateProblem} className="btn" style={{ padding: "8px 10px", fontSize: "12px", borderRadius: "10px", display: "flex", alignItems: "center", gap: "8px" }} type="button">
-                    <Plus size={16} /> Add
-                  </button>
-                )}
-              </div>
-            </div>
-            <div style={{ height: LIST_HEIGHT, overflow: "auto" }}>
-              {problemsLoading ? <div style={{ padding: "20px", color: "#94a3b8" }}>Загрузка проблем...</div>
-                : problems.length === 0 ? <div style={{ padding: "30px", textAlign: "center", color: "#94a3b8" }}>Пока нет зафиксированных проблем</div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 20, alignItems: "flex-start" }}>
+        <div style={{ flex: "2 1 460px", minWidth: 0, display: "grid", gap: 20 }}>
+          {me.canMonitor && <AlertsBlock alerts={data.alerts} kinds={data.monitor?.kinds} />}
+          <Block title="Активные проблемы" count={problems?.length} right={me.isAdmin && (
+            <button type="button" style={{ ...S.ghost, padding: "6px 12px" }} onClick={() => setProblem({ mode: "create", item: null })}><Plus size={14} />Добавить</button>
+          )}>
+            <div style={{ maxHeight: 300, overflowY: "auto" }}>
+              {problems === undefined ? <Note>Загрузка…</Note>
+                : problems === null ? <Note>Не удалось загрузить проблемы</Note>
+                : !problems.length ? <Note>Активных проблем нет</Note>
                 : problems.map((p) => (
-                  <div key={p.id ?? `${p.title}-${p.created_at}`} onClick={() => openViewProblem(p)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && openViewProblem(p)} style={{ ...rowBase, cursor: "pointer" }} onMouseEnter={(e) => (e.currentTarget.style.background = "#f8fafc")} onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, color: "#334155", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.title}</div>
-                      <div style={{ fontSize: "12px", color: "#94a3b8" }}>{formatDate(p.created_at)}</div>
-                    </div>
-                    {isAdmin && (
-                      <div style={{ display: "flex", gap: "10px", flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
-                        <button type="button" onClick={() => openEditProblem(p)} style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0 }} title="Редактировать">
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0b7a6c" strokeWidth="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-                        </button>
-                        <button type="button" onClick={() => handleProblemSaved("delete", p)} style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0 }} title="Удалить">
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
-                        </button>
-                      </div>
+                  <div key={p.id} className="dash-row">
+                    <button type="button" className="dash-link" onClick={() => setProblem({ mode: "view", item: p })}>
+                      <span className="dash-cut" style={{ fontSize: 13, fontWeight: 600, color: T.ink }}>{p.title}</span>
+                      <span className="dash-cut" style={T.small}>{fmtTs(p.created_at).slice(0, 10)}</span>
+                    </button>
+                    {me.isAdmin && (
+                      <>
+                        <button type="button" style={S.iconBtn} title="Изменить" aria-label="Изменить проблему" onClick={() => setProblem({ mode: "edit", item: p })}><Edit2 size={15} /></button>
+                        <button type="button" style={S.iconBtn} title="Удалить" aria-label="Удалить проблему" onClick={() => handleProblemSaved("delete", p)}><Trash2 size={15} /></button>
+                      </>
                     )}
                   </div>
                 ))}
             </div>
-          </div>
+          </Block>
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
-          <div className="card">
-            <h3 style={{ marginTop: 0 }}>Быстрый запуск</h3>
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-              <Link to="/sverka" className="btn" style={{ textAlign: "center", display: "block", textDecoration: "none" }}>
-                <FileDiff size={18} style={{ verticalAlign: "middle", marginRight: "8px" }} /> Новая сверка
+        <div style={{ flex: "1 1 280px", minWidth: 0, display: "grid", gap: 20 }}>
+          <Block title="Быстрый запуск">
+            {QUICK.filter(([, , , monitorOnly]) => !monitorOnly || me.canMonitor).map(([to, Icon, label]) => (
+              <Link key={to} to={to} className="dash-row" style={{ fontSize: 14, fontWeight: 500, color: T.ink }}>
+                <Icon size={17} color={T.blue} />{label}
               </Link>
-            </div>
-          </div>
-          <div className="card" style={{ background: "#1e293b", color: "white" }}>
-            <h3 style={{ marginTop: 0, color: "white", fontSize: "16px" }}>Technical Status</h3>
-            <div style={{ display: "flex", flexDirection: "column", gap: "15px", marginTop: "15px" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "14px" }}><Server size={16} color={getStatusColor(health.api)} /> API Server</div>
-                <span style={{ color: getStatusColor(health.api), fontSize: "12px", fontWeight: 600 }}>{health.api}</span>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "14px" }}><Database size={16} color={getStatusColor(health.db)} /> PostgreSQL</div>
-                <span style={{ color: getStatusColor(health.db), fontSize: "12px", fontWeight: 600 }}>{health.db}</span>
-              </div>
-            </div>
-          </div>
+            ))}
+          </Block>
+          <ExportsBlock rows={data.exports} />
         </div>
       </div>
 
-      {podftModalOpen && <PodftModal podft={podft} podftTrades={podftTrades} podftLoading={podftLoading} podftUpdatedAt={podftUpdatedAt} onClose={() => { setPodftModalOpen(false); setPodftTrades([]); setPodftLoading(false); }} onRefresh={loadPodftTrades} getLocalYMD={getLocalYMD} />}
-      {problemModalOpen && <ProblemModal open={problemModalOpen} mode={problemModalMode} problem={selectedProblem} isAdmin={isAdmin} onClose={closeProblemModal} onSaved={handleProblemSaved} onEditMode={openEditProblem} />}
-
-      <style>{`@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } } .spin-anim { animation: spin 1s linear infinite; }`}</style>
+      {podftOpen && <PodftModal podft={data.podft || { count: 0, date: null }} podftTrades={podftTrades} podftLoading={podftLoading} podftUpdatedAt={podftUpdatedAt}
+        onClose={() => { setPodftOpen(false); setPodftTrades([]); }} onRefresh={loadPodftTrades} getLocalYMD={getLocalYMD} />}
+      {problem && <ProblemModal open mode={problem.mode} problem={problem.item} isAdmin={me.isAdmin}
+        onClose={() => setProblem(null)} onSaved={handleProblemSaved} onEditMode={(p) => setProblem({ mode: "edit", item: p })} />}
+      <ConfirmDialog />
     </div>
   );
-};
-
-export default DashboardPage;
+}

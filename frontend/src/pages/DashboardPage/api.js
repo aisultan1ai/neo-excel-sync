@@ -3,11 +3,17 @@ import { getLocalYMD, parsePodftToday } from "./helpers";
 
 export const checkSystemHealth = async () => {
   try {
-    const res = await axios.get("/api/v1/health", { timeout: 2000 });
+    const res = await axios.get("/api/v1/health", { timeout: 5000 });
     return res.data;
   } catch {
-    return { api: "Offline", db: "Disconnected" };
+    return { api: "Offline", db: "Unknown" };
   }
+};
+
+export const fetchProfile = async () => {
+  const { data } = await axios.get("/api/v1/profile");
+  const isAdmin = data?.is_admin === true;
+  return { username: data?.username || "", isAdmin, canMonitor: isAdmin || data?.department === "Back Office" };
 };
 
 export const fetchProblems = async () => {
@@ -28,16 +34,18 @@ export const fetchPodftTrades = async (dateStr) => {
   return Array.isArray(list) ? list : [];
 };
 
-export const fetchDashboard = async () => {
-  const resProfile = await axios.get("/api/v1/profile");
-  const username = resProfile.data?.username || "User";
-  const isAdmin =
-    resProfile.data?.is_admin === true ||
-    String(resProfile.data?.role || "").toLowerCase() === "admin";
-
-  const res = await axios.get("/api/v1/dashboard");
-  return { stats: res.data, username, isAdmin: Boolean(isAdmin) };
+/** Новые аномалии бота: последние записи, всего и сколько из них критичных. */
+export const fetchAlerts = async () => {
+  const [last, critical] = await Promise.all([
+    axios.get("/api/v1/tm/alerts", { params: { status: "new", limit: 6 } }),
+    axios.get("/api/v1/tm/alerts", { params: { status: "new", severity: "critical", limit: 1 } }),
+  ]);
+  return { items: last.data.items || [], total: last.data.total || 0, critical: critical.data.total || 0 };
 };
+
+export const fetchMonitor = async () => (await axios.get("/api/v1/tm/overview")).data;
+export const fetchMargin  = async () => (await axios.get("/api/v1/hrp/overview")).data;
+export const fetchExports = async () => (await axios.get("/api/v1/trade-exports")).data;
 
 export const saveProblemApi = async (mode, id, title, description) => {
   if (mode === "create") {

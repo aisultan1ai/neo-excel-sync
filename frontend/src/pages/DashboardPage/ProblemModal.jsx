@@ -44,7 +44,7 @@ const ProblemModal = ({ open, mode, problem, isAdmin, onClose, onSaved, onEditMo
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
             {isAdmin && mode === "view" && problem && (
               <button type="button" onClick={() => onEditMode(problem)} className="btn" style={{ background: "white", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "10px", padding: "8px 10px", fontSize: "12px", display: "flex", alignItems: "center", gap: "8px" }}>
-                <Edit2 size={16} /> Edit
+                <Edit2 size={16} /> Изменить
               </button>
             )}
             <button type="button" onClick={onClose} style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", alignItems: "center" }}>

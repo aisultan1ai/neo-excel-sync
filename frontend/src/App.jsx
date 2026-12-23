@@ -68,11 +68,18 @@ const NavButton = ({ to, icon: Icon, label }) => {
 
   return (
     <Link to={to} className={`nav-btn ${active ? "active" : ""}`} aria-current={active ? "page" : undefined}>
-      <Icon size={20} style={{ marginRight: "12px" }} />
+      <Icon size={18} style={{ marginRight: "11px" }} />
       {label}
     </Link>
   );
 };
+
+const NavGroup = ({ label, children }) => (
+  <div className="nav-group" role="group" aria-label={label}>
+    <div className="nav-group__label" aria-hidden="true">{label}</div>
+    {children}
+  </div>
+);
 
 const ProtectedRoute = ({ isAuthenticated }) => {
   const location = useLocation();
@@ -98,25 +105,37 @@ const AppLayout = ({ isAdmin, canIncome }) => {
           </div>
         </div>
 
-        <nav className="nav-menu">
+        <nav className="nav-menu" aria-label="Разделы">
           <NavButton to="/" icon={LayoutDashboard} label="Главная" />
-          <NavButton to="/sverka" icon={FileDiff} label="Сверка" />
-          <NavButton to="/splits" icon={Layers} label="Сплиты" />
-          <NavButton to="/unity-exchange" icon={FileDiff} label="Unity ↔ Биржа" />
-          <NavButton to="/positions" icon={Scale} label="Сверка позиций" />
-          <NavButton to="/trade-export" icon={FileDown} label="Выгрузка сделок" />
-          <NavButton to="/funding-fee" icon={TrendingUp} label="Funding Fee" />
-          <NavButton to="/balances" icon={BarChart3} label="Остатки" />
-          <NavButton to="/convert-template" icon={ArrowRightLeft} label="Конверт Шаблон" />
           <NavButton to="/investor-reports" icon={FileText} label="Отчёты инвесторов" />
-          <NavButton to="/crypto-tx" icon={Bitcoin} label="Крипто-транзакции" />
-          <NavButton to="/trade-monitor" icon={ShieldAlert} label="Бот мониторинга сделок" />
-          <NavButton to="/risk" icon={Gauge} label="Риск и маржа" />
-          {canIncome && <NavButton to="/income" icon={Coins} label="Доходы" />}
-          {isAdmin && <NavButton to="/backlog" icon={ClipboardList} label="BackLog" />}
 
-          <div className="spacer" style={{ flex: 1 }} />
-
+          <NavGroup label="Сверки">
+            <NavButton to="/sverka" icon={FileDiff} label="Сверка" />
+            <NavButton to="/unity-exchange" icon={FileDiff} label="Unity ↔ Биржа" />
+            <NavButton to="/positions" icon={Scale} label="Сверка позиций" />
+            <NavButton to="/splits" icon={Layers} label="Сплиты" />
+          </NavGroup>
+          <NavGroup label="Контроль">
+            <NavButton to="/trade-monitor" icon={ShieldAlert} label="Бот мониторинга сделок" />
+            <NavButton to="/risk" icon={Gauge} label="Риск и маржа" />
+          </NavGroup>
+          <NavGroup label="Отчёты">
+            <NavButton to="/trade-export" icon={FileDown} label="Выгрузка сделок" />
+            <NavButton to="/balances" icon={BarChart3} label="Остатки" />
+            {canIncome && <NavButton to="/income" icon={Coins} label="Доходы" />}
+            <NavButton to="/convert-template" icon={ArrowRightLeft} label="Конверт Шаблон" />
+          </NavGroup>
+          <NavGroup label="Операции">
+            <NavButton to="/funding-fee" icon={TrendingUp} label="Funding Fee" />
+            <NavButton to="/crypto-tx" icon={Bitcoin} label="Крипто-транзакции" />
+          </NavGroup>
+          {isAdmin && (
+            <NavGroup label="Админ">
+              <NavButton to="/backlog" icon={ClipboardList} label="BackLog" />
+            </NavGroup>
+          )}
+        </nav>
+        <nav className="nav-footer" aria-label="Профиль и настройки">
           <NavButton to="/profile" icon={User} label="Профиль" />
           <NavButton to="/settings" icon={Settings} label="Настройки" />
         </nav>

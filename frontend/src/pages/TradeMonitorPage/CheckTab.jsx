@@ -13,8 +13,8 @@ const Stat = ({ label, value, color }) => (
   </div>
 );
 
-export default function CheckTab({ kinds, active, telegramReady }) {
-  const [period, setPeriod] = useState({ from: daysAgo(2), to: daysAgo(1) });
+export default function CheckTab({ kinds, active, telegramReady, yesterday }) {
+  const [period, setPeriod] = useState({ from: daysAgo(yesterday ? 1 : 2), to: daysAgo(1) });
   const [notify, setNotify] = useState(false);
   const [run, setRun] = useState(null);           // выбранный/текущий запуск
   const [alerts, setAlerts] = useState([]);
